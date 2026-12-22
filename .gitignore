@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+.idea/
+.toolchain/
+build/
+*/build/
+local.properties
+*.iml
+samples_preview/
+dist/
+analyze_samples.py
+extract_imgs.py
+inspect_pdf.py

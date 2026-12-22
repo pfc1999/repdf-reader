@@ -1,0 +1,146 @@
+package com.repdf.app.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+fun HomeScreen(
+    busy: Boolean,
+    error: String?,
+    onOpenUri: (Uri) -> Unit,
+    onOpenSample: (String) -> Unit,
+) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onOpenUri(uri)
+    }
+    val background = Color(0xFFF7F2E7)
+    val ink = Color(0xFF2B2721)
+    val muted = Color(0xFF6B5A45)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
+    ) {
+        Spacer(Modifier.height(48.dp))
+        Text("Repdf", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Color(0xFF3B2A18))
+        Text("把 PDF 重排成电子书", fontSize = 18.sp, color = muted, modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "面向双栏论文、扫描件与含图表公式的文档：保住阅读顺序、图文对应、对象完整与段落属性，让文本按屏幕宽度重新排版。",
+            fontSize = 14.sp,
+            lineHeight = 22.sp,
+            color = ink.copy(alpha = 0.78f),
+        )
+        Spacer(Modifier.height(32.dp))
+        Button(
+            onClick = { picker.launch(arrayOf("application/pdf")) },
+            enabled = !busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text(if (busy) "正在打开…" else "打开 PDF 文件", fontSize = 17.sp)
+        }
+        if (error != null) {
+            Text(
+                error,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        Spacer(Modifier.height(30.dp))
+        Text("示例文档", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink)
+        Spacer(Modifier.height(10.dp))
+        SampleCard(
+            title = "低质扫描件",
+            description = "手机拍摄的书页：纸张底色、背面透印、轻微歪斜。演示端上 OCR + 字符切图重排。",
+            busy = busy,
+            onClick = { onOpenSample("scan") },
+        )
+        Spacer(Modifier.height(10.dp))
+        SampleCard(
+            title = "带表格公式",
+            description = "含标题、公式、矢量图和表格的论文：图文绑定、公式表格整体保留、混合渲染。",
+            busy = busy,
+            onClick = { onOpenSample("tables") },
+        )
+        Spacer(Modifier.height(26.dp))
+        Text(
+            "端上处理 · 无需联网 · MuPDF + 设备端 OCR",
+            fontSize = 12.sp,
+            color = muted.copy(alpha = 0.8f),
+        )
+        if (busy) {
+            Spacer(Modifier.height(16.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(32.dp))
+    }
+}
+
+@Composable
+private fun SampleCard(
+    title: String,
+    description: String,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B2721))
+                Text(
+                    description,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = Color(0xFF6B5A45),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            TextButton(onClick = onClick, enabled = !busy) {
+                Text("打开")
+            }
+        }
+    }
+}

@@ -1,0 +1,98 @@
+# 样例验证记录
+
+## 环境与范围
+
+- 运行环境：Windows（无 Android 虚拟化加速；真机未连接）。模拟器尝试：API 33 x86_64 强制 TCG 后 6 分钟
+  仍未 boot；API 26 x86 强制 TCG 后 qemu 直接以 `1073741845` 退出。因此本轮无法进行设备端运行期验收。
+  后续已安装 Android Studio（`workspace\apk\tools\android_build`），并验证其工具链可打开本工程并通过
+  `gradlew :core:test :app:assembleDebug` 构建；但该 SDK 中没有 emulator/system image，宿主虚拟化条件也未改变。
+- 验证对象：真正的 `:core` 代码（`DocumentAnalyzer` + `PageAnalyzer` + `ReflowBuilder`）。
+- 输入：用 PyMuPDF 按与 App 相同的分析倍率渲染两个样例 PDF 的全部页面，导出页面尺寸与图片对象
+  bbox；用 Windows 自带 OCR（zh-Hans-CN，词级 bbox）代替 ML Kit，将结果换算为页面 pt 坐标。
+- 版面模型：`layoutonnx` 的 `LayoutDetector` 通过桌面 ONNX Runtime 加载同一份
+  `pp_doclayout_s.onnx`（与 Android 用同一份 Kotlin 推理代码）；结果写成每页 `layout/*.tsv`，
+  与 OCR TSV 一起输入 `:core`。
+- 工具：`tools/validation/render_pages.py`、`winocr.ps1`、`build_tsv.py`，
+  `:layoutonnx:test`、`:core:validateSamples`（`ValidationCli.kt`）。
+- 产物：`build/validation/core_report.txt`。
+- 结论边界：这验证的是**读序/段落/标题/列表/表格/公式/图注/分组**这些核心逻辑在真实样例页面上的表现；
+  MuPDF JNI 取像素与 ML Kit OCR 的实际输出仍需真机或可加速模拟器通过 `PipelineSmokeTest` 验收。
+
+## 当前结果（最后一次运行）
+
+| 样例 | 页数 | 重排 item | 重排块 | keep-together item | 分组 |
+|---|---:|---:|---:|---:|---:|
+| `低质扫描件.pdf` | 2 | 8 | 8（1 标题 + 7 段落） | 0 | 0 |
+| `带表格公式.pdf` | 19 | 105 | 192 | 12 | 19 |
+
+`带表格公式.pdf` 的块类型分布（含版面模型提示）：
+`HEADING=14, PARAGRAPH=82, CAPTION=41, TABLE=2, LIST=27, FORMULA=9, FIGURE=17`。
+
+版面模型检测（21 个渲染页）：共 233 个检测；2 个页面命中 TABLE，6 个页面命中 FORMULA；
+低质扫描的第 1 页书名被模型误判成 HEADER（score 0.54），因此融合策略不直接采用 HEADER/FOOTER 提示。
+
+抽查结果：
+
+- 第 1 页：两行大标题识别为 level-1 标题；作者与单位合并为正文块；摘要段落正确合并；`0 引言` 为小节标题。
+- 第 2 页：图 1 的中文/英文图注都识别为 CAPTION，并绑定到图片对象；`1 10kV-3MV·A 四端口 PET 电路拓扑设计` 为标题。
+- 第 5 页：`表 2 PET 电路参数` 与 `Tab. 2 Parameters of PET` 均识别为图注，与图片块同组，图片块类型被改为 TABLE
+  （裁切范围覆盖整张表）。
+- 第 7 页：图 5 图片 + 中英文图注 + 正文引用段落进入 keep-together 组。
+- 第 8 页：`（2）`、`dca（3）`、`（5）` 等式号与相邻公式图片合并为 FORMULA 原子块；公式图片内部被 OCR 识别出的
+  小片段被排除在正文流之外。
+- 第 9 页：`（6）`、`（8）`、`（11）` 等公式图片成为 FORMULA；标题识别不再把页首普通正文当成标题。
+- 第 12、14 页：图内坐标轴刻度 `30/45/60`、`500/250` 被页脚区域规则排除（它们本来也在图片对象内）。
+- 第 16–19 页：`[ 2 ]`、`[ 3 ]` 等参考文献条目（含 OCR 插入的空格）识别为 LIST；部分括号 OCR 错误的条目仍是 PARAGRAPH，
+  属于识别质量限制。
+- 低质扫描件：OCR 识别出的行框很紧、行间 blank 较大；修正后按行距 pitch 合并段落，第 1 页 1 个标题 + 4 个段落，
+  第 2 页 3 个段落（共 8 块）。
+- 版面模型提示：第 8 页模型把公式 (2)(3) 合并为一个 cluster、把 (4)(5) 合并为另一个 FORMULA，避免
+  式号孤立成 LIST；第 9 页多个公式图片都被标成 FORMULA；第 5 页 TABLE 提示与 PDF 图片合并后，中英文
+  表注仍保持 CAPTION 并绑定到 TABLE（使用图片自身 bbox，模型框过大也不会把表注切进裁切区）。
+
+## 验证中发现并已修复的问题
+
+1. 扫描页 OCR 的 line bbox 贴合字形，底部到下一行顶部的间隙天然很大；旧规则把它当段间距，导致“每行一段”。
+   改为按 top-to-top 的 baseline pitch（并取段内中位数）判断，配合缩进/短行规则。
+2. OCR 行框高度可噪声抖动 20–50%，仅按字号比判定标题会把普通正文标成标题。扫描页改为“字号比 + 结构证据
+   （孤立叶子/居中/编号）”，并增加“页面最顶部、孤立且略大”的标题规则；同时排除页面内容上方还有公式/图片的
+   情况。
+3. OCR 会把一行拆成多条 line（上标引用如 `[12-13]`、被行内公式隔开的左右片段）。新增同一视觉行合并；
+   多栏页通过页中线穿越统计避免跨栏合并。
+4. 行内公式图片附近被 OCR 识别出的式号 `（2）` 被误当作 LIST 段落。新增式号识别及与图片对象的配对，
+   整块并入 FORMULA 裁切。
+5. 图注绑定只比较块序号，可能跨页误绑（页坐标不可比）。增加必须同页；`表 N` 图注会把图片块标为 TABLE。
+6. 引用链接最初使用传递 union-find，一段正文引用多张图时会把多个图表组串成跨多页巨组。改为每个引用段落
+   只挂到最近的一个图表组。
+7. OCR 在 CJK 字间、英文逐字母间插入空格，固定 `F i g. 2`、`图 1`/`Tab. 2` 与列表标记的匹配。
+   在文本归一化时去掉 CJK 字间空格和逐字母空格。
+8. 图注/标题的“居中”判断在单行叶子上恒真或过于宽松，导致正文行被误判为图注/标题。收紧居中宽度与
+   页面中心容差，并增加与图片/表格对象的垂直距离窗口。
+9. 版面模型提示接入后的误用：低分 `doc_title`（页面 18 的参考文献区）会把引用条目标成标题，改为
+   类型相关置信度阈值（doc_title ≥ 0.50、paragraph_title/图注 ≥ 0.45、formula_number ≥ 0.40）；模型把页首
+   书名误判成 header，故不使用 header/footer 提示；把行内公式提示误当原子块会把正文行切成碎片，增加
+   “小且落在更宽 OCR 行内”的 FORMULA 簇过滤；模型 TABLE 框偏大把表注吞进裁切区，改为与 PDF 图片
+   合并时使用图片自身 bbox。
+
+## 仍存在的已知问题（样例中可观察到）
+
+- Windows OCR 对公式识别质量有限；部分公式图片没有可识别的式号，保留为 FIGURE 原子块（仍不会被拆开）。
+- 个别参考文献条目的括号被误识别为 `〕`/`」`/`引`，因此没进入 LIST 规则，显示为 PARAGRAPH（仍按正常段落换行）。
+- 图注/引用 keep-together 组在少数地方跨度较大（含中间块）；超过 24 块时不合并，避免单 item 过长。
+- 公式内部仍可能被 OCR 识别出小碎片，目前靠“在图片对象内”规则剔除；非图片形式的公式仍依赖启发式。
+- 真机上的 ML Kit 中文 OCR 输出格式/质量与 Windows OCR 不同，需要 `PipelineSmokeTest` 实测并据此再调参。
+- 端上 PP-DocLayout-S 在 480×480 拉伸输入下对低分/重叠类别的区分仍有限：模型给的 FORMULA 簇有时把
+  两个公式合并（仍是完整原子块，但粒度偏粗），少数 figure 会被标成 formula（按尺寸降级为 FIGURE）；
+  模型不区分图内文字与正文时仍需几何规则兜底。
+
+## 复现
+
+```bash
+python tools/validation/render_pages.py
+./gradlew :layoutonnx:test
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/validation/winocr.ps1
+python tools/validation/build_tsv.py
+./gradlew :core:validateSamples
+```
+
+（Windows OCR 需要系统安装 zh-Hans-CN 识别语言；PyMuPDF 需单独安装。）

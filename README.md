@@ -1,0 +1,195 @@
+# Repdf — 端上 PDF 重排阅读器（MVP）
+
+把 PDF 重排成电子书式的连续阅读视图。核心是一套 **“原页裁切 + 几何重排”** 的流水线：
+OCR 不负责重新打字，只负责给出字符/词的位置和读序；最终显示的文字是原页高分辨率渲染图中切出的
+文字片段（token），在新行宽下缩放、切割、拼接。有可用文本层的原生 PDF 则走混合渲染：
+文字用 Compose 矢量重排，公式/表格/图片用原页裁切。
+
+## 技术栈
+
+| 层 | 选型 |
+|---|---|
+| 语言 | Kotlin 2.0 |
+| UI | Jetpack Compose + Material 3 |
+| PDF 解析/渲染 | MuPDF 1.26.12（`com.artifex.mupdf:fitz` AAR，JNI 原生库） |
+| OCR | ML Kit 中文文字识别（bundled 模型，端上离线） |
+| 版面检测 | PP-DocLayout-S ONNX（4.7 MB，Apache-2.0）+ ONNX Runtime Android，端上离线 |
+| 版面分析 / 重排 | 自研纯 Kotlin 引擎（`:core`，可在 JVM 上单测） |
+| 构建 | AGP 8.7.3，Gradle 8.9，compileSdk 35，minSdk 26 |
+
+## 现在能做什么
+
+- 首页打开系统 PDF（SAF），或直接打开内置示例：
+  - `低质扫描件.pdf`：手机拍摄的 2 页书页（纸张底色、背面透印、轻微歪斜）
+  - `带表格公式.pdf`：19 页论文，文字被转曲（无文本层），含标题、公式、矢量图、表格图片
+- **混合渲染**
+  - 有可用文本层：MuPDF `StructuredText` 的字符/字体/字号信息 → Compose `AnnotatedString` 重排（任意字号都清晰）
+  - 扫描页/转曲页：端上 OCR 取行、词框；按字符/词裁切像素，按新行宽重新换行拼接
+  - 图片、表格、块级公式、矢量图：原页裁切，作为不可拆的原子块
+- **阅读顺序**：递归 XY-Cut，先竖切后横切；支持双栏、通栏标题、跨栏图/表打断；页眉页脚与页码过滤
+- **图文对应**：图注（`图5` / `Fig. 5` / `表1` / `(a)` 等）绑定最近图/表；正文中的“如图5所示”引用段落、
+  图注、图片、两者之间的块一起进入 keep-together 组，渲染为同一个 LazyColumn item
+- **对象完整**：图、嵌入表格图片、OCR 表格行（≥3 行、≥2 列对齐、列间大间距）、块级公式（数学符号占比 +
+  居中/编号）都成为原子块，不会被行内换行拆开
+- **段落属性**：标题检测与层级（字号比）、首行缩进、悬挂缩进（参考文献 `[n]`）、段前间距、居中/左对齐；
+  原生文本保留粗体/斜体/等宽/局部字号
+- **OCR 噪声处理**（用真实样例页验证后补强）：合并被 OCR 拆成多条的同一视觉行（含上标引用 `[12-13]`）、
+  合并 `F i g. 2` 这类被逐字母加空格的英文、按行距 pitch 而非字间隙判断段落、相邻公式图片与式号
+  `（2）` 绑定为一个 FORMULA 裁切块、图注只在同页绑定、引用段落只挂到最近的一个图表组
+- **阅读体验**：字号、行距、左右边距、纸白/护眼绿/羊皮纸/夜间黑、扫描件去纸底与透印（alpha matte，
+  夜间自动反色）
+- **调试图层**：原页 + OCR 行框 + 语义块框 + 块顺序号 + 同组连线 + 被过滤的页眉页脚
+- **端上版面模型**：内置 PP-DocLayout-S（480×480 输入、23 类），由 ONNX Runtime Android 在本机推理。
+  模型结果作为 `PageAnalyzer` 的提示：table/formula/image/chart 区域变成原子裁切块，`doc_title` /
+  `paragraph_title` 提升为标题层级，图注/表注直接标为 CAPTION，`formula_number` 并入相邻公式；
+  几何/OCR 规则始终是兜底。模型不可用或推理失败时自动退回纯几何分析。
+
+## 明确未完成 / 已知限制
+
+- **版面模型已接入，但仍是轻量模型 + 规则兜底的组合。** 端上运行 PP-DocLayout-S（4.7 MB）并融入
+  语义提示；它比几何规则更能识别表格/公式/图注，但对复杂图表的类别、公式拆分边界和跨页版面仍可能出错，
+  且尚未做端上微调。模型提示的置信度阈值、重叠簇合并策略仍有调参空间。
+- **尚未在真机/模拟器上做运行期验证。** 已完成 `:core` 27 个单元测试、`:layoutonnx` 桌面模型验证、
+  `:app` 编译/打包，并提供了
+  设备端冒烟测试（`app/src/androidTest/.../PipelineSmokeTest.kt`，用真实 MuPDF JNI + ML Kit 跑两个
+  样例）；但开发机没有 Android 设备，模拟器又因缺少可用虚拟化加速无法启动，因此 MuPDF 渲染取像素、
+  ML Kit OCR、ONNX Runtime Android 的版面推理在样例上的实际效果、手势滚动与内存占用仍需在
+  真机/可加速的模拟器上验收。
+- 表格检测依赖 OCR 词框（同一行里多个大间距词块 + 多行列对齐）。如果 OCR 把整页表格识别成每列各自
+  独立成行，可能检测不到；嵌入为图片的表格不受影响。
+- 数学公式依赖 OCR 至少识别出部分公式行或式号；式号未被识别、或整条公式被 OCR 完全漏掉的仍可能漏检。
+  图片形式的公式若没有可识别的式号，会以 FIGURE 原子块保留（不会被拆开），只是未标成 FORMULA。
+- 跨页段落合并只做了保守情况（同渲染族、上一页末行接近满行、无终止标点、下一页首行无缩进）。
+- 巨型 keep-together 组超过 24 个块时会退化为不合并（仍在 debug 中保留 groupId）。
+- 旋转页面、竖排文字、多栏页内的页边注只有基础处理。
+- 原生文本中的行内公式图片尚未替换到文字流里（行内图片只对 OCR 行生效）。
+- 阅读器功能（目录、搜索、书签、标注导出、进度恢复）尚未实现。
+
+## 构建
+
+需要：JDK 17、Android SDK Platform 35、Build-Tools 35.0.0；Gradle 8.9（仓库带 wrapper）。
+
+换设备、打包清单、真机验收步骤和已知问题见 **[HANDOFF.md](HANDOFF.md)**。
+
+旧机器上使用的是另一套 Android Studio 工具链（`workspace\apk\tools\android_build`：JDK 17 + SDK 35 +
+Gradle 8.9，已实测可打开本工程并构建成功）；那套路径是机器相关的，**新设备不要照搬**。新设备只需：
+
+- 用 Android Studio 打开 `repdf`，把 Gradle JDK 设为 **JDK 17**，Android SDK 设为本机 SDK
+  （Platform 35 + Build-Tools 35.0.0）；
+- 或在命令行设置 `JAVA_HOME`（JDK 17）、`ANDROID_HOME`（本机 Android SDK）后运行 `./gradlew`。
+
+工程没有硬编码 JDK/SDK 路径：`gradle.properties` 不再写 `org.gradle.java.home`；`local.properties` 是
+机器相关文件（已 gitignore），换设备后应删除或改成新机器的 SDK 路径。JDK 25/内置 JBR 25 不能直接用于
+Gradle 8.9，请在 Android Studio 的 Gradle JDK 设置里选择 JDK 17。
+
+仓库的 Maven/Gradle 依赖已全部改为国内镜像（阿里云 Google/Public/Gradle-Plugin、华为云、腾讯云；
+`gradle-wrapper.properties` 使用腾讯云 Gradle 8.9 分发地址），不再默认访问 Google Maven / Maven Central /
+Gradle Plugin Portal。MuPDF AAR 优先从随工程的便携本地仓库 `offline-maven/` 解析。
+
+```bash
+# 1) 指向 Android SDK（也可以在环境里设置 ANDROID_HOME）
+#    local.properties: sdk.dir=/path/to/android-sdk
+
+# 2) 核心单测（纯 JVM，不需要设备）
+./gradlew :core:test
+
+# 3) 构建 Debug APK
+./gradlew :app:assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+
+# 4) 设备端冒烟测试（需连接真机或可启动的模拟器）
+./gradlew :app:connectedDebugAndroidTest
+```
+
+MuPDF 的 `com.artifex.mupdf:fitz:1.26.12` AAR/POM 已放在 `offline-maven/`（约 18 MB），请随工程一起
+打包；`settings.gradle.kts` 会自动识别它。若该目录缺失，才会回退到 `https://maven.ghostscript.com`。
+`.toolchain/` 是本机开发缓存（JDK/SDK/Gradle/模型验证文件，已被 gitignore），**不是运行或构建必需**，
+换设备时不要打包它。
+
+## 代码结构
+
+```text
+core/                                 纯 Kotlin JVM，可单测的重排内核
+  Model.kt                            数据模型（源页 / 版面块 / 重排文档）
+  ReadingOrder.kt                     递归 XY-Cut 读序
+  TextUtil.kt                         文本归一化、图注/列表/公式/页码判定
+  PageAnalyzer.kt                     单页：对象、表格、公式、段落、标题、缩进、OCR token
+  DocumentAnalyzer.kt                 跨页：页眉页脚、图注绑定、引用链接、keep-together 组
+  ReflowBuilder.kt                    版面模型 → 重排文档（混合渲染、跨页合并、组 itemization）
+  TokenFlowEngine.kt                  行内图片 token 的贪心换行/对齐/缩进
+  VectorRegionBuilder.kt              原生页的矢量图聚类
+  validation/ValidationCli.kt         离线样例验证 CLI（读 TSV，输出 core_report.txt）
+layoutonnx/                           共享 ONNX 版面推理（Android/桌面同一份 Kotlin）
+  LayoutDetector.kt                   PP-DocLayout-S 预处理、推理、输出解析 → LayoutHint
+app/                                  Android 应用
+  pdf/PdfPageSource.kt                MuPDF：StructuredText 文本层 + 页面渲染 + 缓存
+  ocr/OnDeviceOcr.kt                  ML Kit 中文 OCR → 行/词框
+  analysis/ReaderSession.kt           逐页解析/OCR → DocumentAnalyzer → ReflowBuilder
+  render/CropLoader.kt                token 裁切、图片块高分辨率裁切、页面缓存
+  render/InkMatte.kt                  扫描件去纸底/透印
+  ui/ReaderViewModel.kt               StateFlow 状态与设置
+  ui/ReaderScreen.kt                  重排阅读视图 + 混合渲染 + 设置
+  ui/DebugView.kt                     调试图层
+  layout/OnDeviceLayoutModel.kt       ONNX Runtime Android 会话 + 模型资产加载
+tools/validation/                     页面渲染 + Windows OCR + TSV 生成脚本
+```
+
+更详细的流水线与设计权衡见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；
+交接/换设备/打包与验收清单见 [HANDOFF.md](HANDOFF.md)；
+离线验证记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+
+## 许可证与合规
+
+- **MuPDF 采用 AGPL-3.0 或 Artifex 商业许可**（本仓库使用 `com.artifex.mupdf:fitz`）。
+  若分发闭源应用，需要向 Artifex 购买商业许可，或履行 AGPL 的开源义务。
+- ML Kit 受 Google 的 ML Kit 条款约束（模型随 APK 打包，离线运行）。
+- PP-DocLayout-S 为 Apache-2.0；ONNX Runtime 为 MIT。模型文件随 APK 打包。
+- 所有 PDF 处理都在设备本地完成；文件只复制到应用私有 `cacheDir` 下，不上传。
+
+## 示例与测试
+
+- 单元测试位于 `core/src/test/kotlin/com/repdf/core/`（27 个），覆盖：
+  双栏读序、通栏标题、跨栏图打断；标题/段落/缩进/悬挂缩进；图注绑定与引用组；页眉页脚过滤；
+  OCR 表格检测；块级公式检测；CJK 字符切分 token；跨页合并；token 换行/标点禁则/居中；
+  版面模型提示（标题/图注/表格/公式/式号/行内公式忽略/低置信度忽略）。
+- 运行示例：首页点击“低质扫描件”或“带表格公式”即可（文件从 `app/src/main/assets/samples/` 复制到缓存）。
+  `带表格公式.pdf` 没有文本层但内容清晰的页面会全部走 OCR + 裁切 token 路径，适合观察混合渲染与
+  公式/图表原子块；`低质扫描件.pdf` 用于观察去纸底/透印与低频 OCR。
+- 设备端测试 `PipelineSmokeTest` 会：
+  - 走完整分析流水线，断言两页扫描件全部得到 OCR 行，且正文确实变成 crop token；
+  - 断言 `带表格公式.pdf` 共 19 页、第 5 页表格图片是原子裁切块、第 8 页保留图/公式原子块，
+    并存在图注与 keep-together 组；
+  - 在 logcat/Instrumentation 输出 `SMOKE ...` 统计行，便于收集实际块数/组数。
+
+## 离线核心验证（无需 Android 设备）
+
+开发机没有可用虚拟化，无法启动模拟器，因此额外做了一套“用真实样例页面 + 外部 OCR 喂给 `:core`”的验证：
+
+```bash
+# 1) 用 PyMuPDF 渲染两个样例的全部页面，并导出图片对象 bbox
+python tools/validation/render_pages.py
+
+# 1b) 用桌面 ONNX Runtime 跑同一份 PP-DocLayout-S 推理代码，写出每页版面提示
+./gradlew :layoutonnx:test
+
+# 2) Windows 自带 OCR (zh-Hans-CN) 识别每页，输出词级 bbox
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/validation/winocr.ps1
+
+# 3) 生成 TSV（页面点坐标），运行真正的 DocumentAnalyzer / ReflowBuilder
+python tools/validation/build_tsv.py
+./gradlew :core:validateSamples
+```
+
+报告写入 `build/validation/core_report.txt`。当前结果：
+
+- `低质扫描件.pdf`（2 页）：**8 个重排块**（1 个标题 + 7 个段落），页内段落按真实行距正确合并；
+- `带表格公式.pdf`（19 页）：**105 个重排 item / 192 个块**，其中 12 个 keep-together item；
+  **41 个 CAPTION、2 个 TABLE、9 个 FORMULA（含式号）、17 个 FIGURE、27 个 LIST、14 个 HEADING、82 个 PARAGRAPH**；
+  版面模型在 21 页上共给出 233 个检测，命中 2 个表格页、6 个公式页；
+  第 5 页表格图片 + 中英文图注成为同组；第 8/9 页公式图片与式号合并为 FORMULA 原子块；
+  正文“如图 N 所示/式（N）”所在段落与对应图表组绑定，且不会因一张图被多次引用而传递串联多个图表组。
+
+说明：这里的 OCR 是 Windows OCR、版面模型是桌面 ONNX Runtime 跑同一份 Kotlin 推理代码；它们只用于
+在没有设备时验证 `:core` 的读序/段落/表格/公式/图注/分组与模型提示融合逻辑。MuPDF JNI、ML Kit 与
+ONNX Runtime Android 的真机行为仍由 `PipelineSmokeTest` 在设备上验收。
+更完整的验证记录、发现并修复的问题与残留局限见 [docs/VALIDATION.md](docs/VALIDATION.md)。

@@ -1,0 +1,650 @@
+package com.repdf.app.ui
+
+import android.app.Application
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.repdf.app.render.CropLoader
+import com.repdf.app.render.TokenCrop
+import com.repdf.core.FlowToken
+import com.repdf.core.NativeBlockContent
+import com.repdf.core.OcrToken
+import com.repdf.core.ReflowBlock
+import com.repdf.core.ReflowBlockType
+import com.repdf.core.ReflowContent
+import com.repdf.core.ReflowDocument
+import com.repdf.core.ReflowItem
+import com.repdf.core.ScannedBlockContent
+import com.repdf.core.TextAlignment
+import com.repdf.core.TokenFlowEngine
+import com.repdf.core.CropBlockContent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+@Composable
+fun ReaderRoute(path: String, title: String, onBack: () -> Unit) {
+    val application = LocalContext.current.applicationContext as Application
+    val viewModel: ReaderViewModel = viewModel(
+        key = path,
+        factory = viewModelFactory {
+            initializer { ReaderViewModel(application, path, title) }
+        },
+    )
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    BackHandler {
+        if (state.debugPage != null) viewModel.closeDebug() else onBack()
+    }
+    ReaderScreen(
+        state = state,
+        title = title,
+        cropLoader = viewModel.cropLoader,
+        onBack = onBack,
+        onUpdateSettings = viewModel::updateSettings,
+        onOpenDebug = viewModel::openDebug,
+        onCloseDebug = viewModel::closeDebug,
+        onSetDebugPage = viewModel::setDebugPage,
+        onRetry = viewModel::load,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderScreen(
+    state: ReaderUiState,
+    title: String,
+    cropLoader: CropLoader?,
+    onBack: () -> Unit,
+    onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onOpenDebug: (Int) -> Unit,
+    onCloseDebug: () -> Unit,
+    onSetDebugPage: (Int) -> Unit,
+    onRetry: () -> Unit,
+) {
+    var showSettings by remember { mutableStateOf(false) }
+    val background = Color(state.settings.theme.backgroundArgb)
+    val foreground = Color(state.settings.theme.textArgb)
+    val inDebug = state.debugPage != null
+
+    Scaffold(
+        containerColor = background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = if (inDebug) "调试图层 · 第 ${(state.debugPage ?: 0) + 1} 页" else title,
+                        maxLines = 1,
+                        fontSize = 17.sp,
+                    )
+                },
+                navigationIcon = {
+                    TopAction("返回", foreground, onBack)
+                },
+                actions = {
+                    if (state.document != null) {
+                        if (inDebug) {
+                            TopAction("回到重排", foreground, onCloseDebug)
+                        } else {
+                            TopAction("调试图层", foreground) { onOpenDebug(0) }
+                            TopAction("Aa 设置", foreground) { showSettings = true }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = background,
+                    titleContentColor = foreground,
+                    navigationIconContentColor = foreground,
+                    actionIconContentColor = foreground,
+                ),
+            )
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .background(background),
+        ) {
+            val document = state.document
+            when {
+                state.error != null -> ErrorView(state.error, onRetry, onBack, foreground)
+                state.loading -> LoadingView(state)
+                inDebug && state.layout != null && cropLoader != null -> DebugOverlay(
+                    state = state,
+                    cropLoader = cropLoader,
+                    onSetPage = onSetDebugPage,
+                )
+                document != null && cropLoader != null -> ReflowReader(
+                    state = state,
+                    document = document,
+                    cropLoader = cropLoader,
+                )
+                else -> LoadingView(state)
+            }
+        }
+    }
+
+    if (showSettings) {
+        SettingsDialog(
+            settings = state.settings,
+            onUpdate = onUpdateSettings,
+            onDismiss = { showSettings = false },
+        )
+    }
+}
+
+@Composable
+private fun TopAction(text: String, color: Color, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        colors = ButtonDefaults.textButtonColors(contentColor = color),
+    ) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun LoadingView(state: ReaderUiState) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        CircularProgressIndicator()
+        Spacer(Modifier.height(20.dp))
+        Text("正在分析文档…", fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        if (state.totalPages > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "第 ${state.donePages.coerceAtMost(state.totalPages)} / ${state.totalPages} 页 · ${state.stage}",
+                fontSize = 13.sp,
+                color = Color(0xFF6B5A45),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "进度 ${(100 * state.donePages / state.totalPages).coerceIn(0, 100)}%",
+                fontSize = 12.sp,
+                color = Color(0xFF8A7C68),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "OCR、版面分析与重排全部在设备上完成，无需联网。",
+            fontSize = 12.sp,
+            color = Color(0xFF8A7C68),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun ErrorView(message: String, onRetry: () -> Unit, onBack: () -> Unit, color: Color) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("打开或解析失败", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Spacer(Modifier.height(10.dp))
+        Text(message, fontSize = 13.sp, color = color.copy(alpha = 0.75f), textAlign = TextAlign.Center)
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(onClick = onBack) { Text("返回首页") }
+            TextButton(onClick = onRetry) { Text("重试") }
+        }
+    }
+}
+
+@Composable
+private fun ReflowReader(
+    state: ReaderUiState,
+    document: ReflowDocument,
+    cropLoader: CropLoader,
+) {
+    val settings = state.settings
+    val background = Color(settings.theme.backgroundArgb)
+    val foreground = Color(settings.theme.textArgb)
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(background),
+        contentPadding = PaddingValues(
+            start = settings.horizontalPaddingDp.dp,
+            end = settings.horizontalPaddingDp.dp,
+            top = 18.dp,
+            bottom = 40.dp,
+        ),
+    ) {
+        items(document.items, key = { it.id }) { item ->
+            ReflowItemView(item, settings, cropLoader, foreground)
+        }
+        item(key = "repdf-footer") {
+            Text(
+                text = "— 全文完 —",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 26.dp),
+                textAlign = TextAlign.Center,
+                fontSize = 12.sp,
+                color = foreground.copy(alpha = 0.45f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReflowItemView(
+    item: ReflowItem,
+    settings: ReaderSettings,
+    cropLoader: CropLoader,
+    foreground: Color,
+) {
+    if (item.keepTogether) {
+        Column(Modifier.fillMaxWidth()) {
+            item.blocks.forEach { block -> BlockView(block, settings, cropLoader, foreground) }
+        }
+    } else {
+        item.blocks.forEach { block -> BlockView(block, settings, cropLoader, foreground) }
+    }
+}
+
+@Composable
+private fun BlockView(
+    block: ReflowBlock,
+    settings: ReaderSettings,
+    cropLoader: CropLoader,
+    foreground: Color,
+) {
+    val density = LocalDensity.current
+    val baseSp = settings.fontSizeSp
+    val isHeading = block.kind == ReflowBlockType.HEADING
+    val isCaption = block.kind == ReflowBlockType.CAPTION
+    val isAtomic = block.kind == ReflowBlockType.FIGURE || block.kind == ReflowBlockType.TABLE || block.kind == ReflowBlockType.FORMULA
+    val headingScale = when (block.headingLevel ?: 3) {
+        1 -> 1.65f
+        2 -> 1.38f
+        3 -> 1.18f
+        else -> 1.2f
+    }
+    val sizeSp = when {
+        isHeading -> baseSp * headingScale
+        isCaption -> baseSp * 0.86f
+        else -> baseSp
+    }
+    val topEm = when {
+        isHeading -> max(block.spaceBeforeEm, 0.85f)
+        isCaption -> 0.3f
+        isAtomic -> 0.6f
+        else -> max(block.spaceBeforeEm, 0.1f)
+    }
+    val bottomEm = when {
+        isHeading -> 0.35f
+        isCaption -> 0.75f
+        isAtomic -> 0.6f
+        block.kind == ReflowBlockType.PARAGRAPH || block.kind == ReflowBlockType.LIST -> 0.05f
+        else -> 0.15f
+    }
+    val textColor = if (isCaption) foreground.copy(alpha = 0.72f) else foreground
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                top = with(density) { (baseSp * topEm).sp.toDp() },
+                bottom = with(density) { (baseSp * bottomEm).sp.toDp() },
+            ),
+    ) {
+        if (isAtomic) {
+            CropBlockView(block, settings, cropLoader)
+        } else {
+            when (val content = block.content) {
+                is NativeBlockContent -> NativeBlockText(block, content, sizeSp, settings, textColor, isHeading)
+                is ScannedBlockContent -> OcrFlowText(block, content, sizeSp, settings, cropLoader, textColor)
+                is CropBlockContent -> CropBlockView(block, settings, cropLoader)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeBlockText(
+    block: ReflowBlock,
+    content: NativeBlockContent,
+    sizeSp: Float,
+    settings: ReaderSettings,
+    color: Color,
+    isHeading: Boolean,
+) {
+    val annotated = buildAnnotatedString {
+        for (run in content.runs) {
+            val style = SpanStyle(
+                fontSize = (sizeSp * run.fontSizeEm).sp,
+                fontWeight = if (isHeading || run.bold) FontWeight.Bold else FontWeight.Normal,
+                fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
+                fontFamily = if (run.monospace) FontFamily.Monospace else null,
+            )
+            withStyle(style) { append(run.text) }
+        }
+    }
+    val textAlign = when (block.alignment) {
+        TextAlignment.START -> TextAlign.Start
+        TextAlignment.CENTER -> TextAlign.Center
+        TextAlignment.END -> TextAlign.End
+        TextAlignment.JUSTIFY -> TextAlign.Justify
+    }
+    Text(
+        text = annotated,
+        color = color,
+        fontSize = sizeSp.sp,
+        lineHeight = (sizeSp * settings.lineSpacing).sp,
+        textAlign = textAlign,
+        style = TextStyle(
+            textIndent = TextIndent(
+                firstLine = (block.firstLineIndentEm * sizeSp).sp,
+                restLine = (block.hangingIndentEm * sizeSp).sp,
+            ),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun CropBlockView(
+    block: ReflowBlock,
+    settings: ReaderSettings,
+    cropLoader: CropLoader,
+) {
+    val content = block.content as? CropBlockContent ?: return
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val density = LocalDensity.current
+        val availableDp = maxWidth.value
+        val naturalDp = content.widthPt * 1.6f
+        val minDp = if (block.kind == ReflowBlockType.FORMULA) 140f else 0f
+        val desiredDp = min(availableDp, max(naturalDp, minDp))
+        val loadWidthPx = with(density) { desiredDp.dp.toPx() } * 1.5f
+        val image by produceState<ImageBitmap?>(initialValue = null, block.id, desiredDp) {
+            value = withContext(Dispatchers.Default) {
+                cropLoader.loadCropImage(block.pageIndex, content.crop, loadWidthPx)
+            }
+        }
+        val aspect = (content.widthPt / max(1f, content.heightPt)).coerceAtLeast(0.05f)
+        if (image != null) {
+            Image(
+                bitmap = image!!,
+                contentDescription = block.kind.name,
+                modifier = Modifier.width(desiredDp.dp),
+                contentScale = ContentScale.FillWidth,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .width(desiredDp.dp)
+                    .aspectRatio(aspect)
+                    .background(Color.Gray.copy(alpha = 0.10f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OcrFlowText(
+    block: ReflowBlock,
+    content: ScannedBlockContent,
+    sizeSp: Float,
+    settings: ReaderSettings,
+    cropLoader: CropLoader,
+    color: Color,
+) {
+    val removePaper = settings.removePaperBackground || settings.theme.isDark()
+    val invert = settings.theme.isDark()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val glyphPx = with(density) { sizeSp.sp.toPx() }
+        val lineHeightPx = max(1f, glyphPx * settings.lineSpacing)
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val crops by produceState<List<TokenCrop?>?>(
+            initialValue = null,
+            block.id,
+            removePaper,
+            invert,
+        ) {
+            value = withContext(Dispatchers.Default) {
+                cropLoader.loadTokenCrops(content.tokens, removePaper = removePaper, invert = invert)
+            }
+        }
+        val firstIndentPx = glyphPx * block.firstLineIndentEm
+        val restIndentPx = glyphPx * block.hangingIndentEm
+        val flowTokens = remember(crops, glyphPx) {
+            buildFlowTokens(content.tokens, crops, glyphPx)
+        }
+        val layout = remember(flowTokens, maxWidthPx, lineHeightPx, firstIndentPx, restIndentPx, block.alignment) {
+            TokenFlowEngine.layout(
+                tokens = flowTokens,
+                maxWidthPx = maxWidthPx,
+                lineHeightPx = lineHeightPx,
+                firstLineIndentPx = firstIndentPx,
+                restLineIndentPx = restIndentPx,
+                alignment = block.alignment,
+            )
+        }
+        if (crops == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(with(density) { (lineHeightPx * 1.15f).toDp() }),
+            )
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(with(density) { layout.heightPx.toDp() }),
+            ) {
+                val loaded = crops ?: return@Canvas
+                for (placed in layout.placed) {
+                    val token = content.tokens.getOrNull(placed.index) ?: continue
+                    if (token.isWhitespace) continue
+                    val crop = loaded.getOrNull(placed.index) ?: continue
+                    val factor = glyphPx / max(1f, token.lineHeight)
+                    val targetWidth = crop.image.width * factor / crop.renderScale
+                    val targetHeight = crop.image.height * factor / crop.renderScale
+                    drawImage(
+                        image = crop.image,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(crop.image.width, crop.image.height),
+                        dstOffset = IntOffset(placed.x.roundToInt(), placed.y.roundToInt()),
+                        dstSize = IntSize(max(1, targetWidth.roundToInt()), max(1, targetHeight.roundToInt())),
+                        filterQuality = FilterQuality.High,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildFlowTokens(tokens: List<OcrToken>, crops: List<TokenCrop?>?, glyphPx: Float): List<FlowToken> {
+    val result = ArrayList<FlowToken>(tokens.size)
+    for ((index, token) in tokens.withIndex()) {
+        if (token.isWhitespace) {
+            result.add(
+                FlowToken(
+                    text = " ",
+                    widthPx = glyphPx * 0.30f,
+                    isSpace = true,
+                    canBreakBefore = false,
+                ),
+            )
+            continue
+        }
+        val crop = crops?.getOrNull(index)
+        if (crop == null) {
+            result.add(
+                FlowToken(
+                    text = token.text,
+                    widthPx = max(1f, glyphPx * 0.6f),
+                    heightPx = glyphPx,
+                    canBreakBefore = token.canBreakBefore,
+                ),
+            )
+        } else {
+            val factor = glyphPx / max(1f, token.lineHeight)
+            val widthPx = max(1f, crop.image.width * factor / crop.renderScale)
+            val heightPx = crop.image.height * factor / crop.renderScale
+            val topOffsetPx = ((token.crop?.top ?: token.lineTop) - token.lineTop) * factor
+            result.add(
+                FlowToken(
+                    text = token.text,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    topOffsetPx = topOffsetPx,
+                    canBreakBefore = token.canBreakBefore,
+                ),
+            )
+        }
+    }
+    return result
+}
+
+@Composable
+private fun SettingsDialog(
+    settings: ReaderSettings,
+    onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("阅读设置", fontSize = 18.sp) },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("字号 ${settings.fontSizeSp.roundToInt()} sp", fontSize = 14.sp)
+                Slider(
+                    value = settings.fontSizeSp,
+                    onValueChange = { value -> onUpdate { it.copy(fontSizeSp = value) } },
+                    valueRange = 13f..30f,
+                    steps = 16,
+                )
+                Text(
+                    "行距 ${String.format(Locale.US, "%.2f", settings.lineSpacing)}",
+                    fontSize = 14.sp,
+                )
+                Slider(
+                    value = settings.lineSpacing,
+                    onValueChange = { value -> onUpdate { it.copy(lineSpacing = value) } },
+                    valueRange = 1.2f..2.2f,
+                    steps = 9,
+                )
+                Text("阅读背景", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ReaderTheme.entries.forEach { theme ->
+                        FilterChip(
+                            selected = settings.theme == theme,
+                            onClick = { onUpdate { it.copy(theme = theme) } },
+                            label = { Text(themeLabel(theme), fontSize = 12.sp) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("扫描件去纸底", fontSize = 14.sp)
+                        Text(
+                            "去除纸张灰底与背面透印（夜间模式自动开启）",
+                            fontSize = 11.sp,
+                            color = Color(0xFF8A7C68),
+                        )
+                    }
+                    Switch(
+                        checked = settings.removePaperBackground,
+                        onCheckedChange = { value -> onUpdate { it.copy(removePaperBackground = value) } },
+                    )
+                }
+            }
+        },
+    )
+}
+
+private fun themeLabel(theme: ReaderTheme): String = when (theme) {
+    ReaderTheme.PAPER -> "纸白"
+    ReaderTheme.GREEN -> "护眼绿"
+    ReaderTheme.SEPIA -> "羊皮纸"
+    ReaderTheme.NIGHT -> "夜间黑"
+}
