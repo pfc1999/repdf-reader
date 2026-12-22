@@ -7,14 +7,15 @@
 > （`D:\APP\Android\Android Studio`）。开发工具已整理到稳定路径：Android SDK
 > `C:\Users\YAOLINR\AppData\Local\Android\Sdk`、JDK 17 `D:\APP\Android\jdk-17`；
 > `local.properties`、项目 Gradle JDK 和用户环境变量已指向这些路径。已用项目 wrapper
-> 离线构建成功并重新执行 `:core:test`（27 个通过）；SDK 中仍无 emulator/system-images，
-> 也尚未连接真机。
+> 离线构建成功并重新执行 `:core:test`（27 个通过）。同日补装 Android Emulator 37.3.10、
+> `system-images;android-35;default;x86_64`，创建 AVD `repdf_api35`（Pixel 6，Android 15/API 35）；
+> 宿主 **WHPX 可用**，模拟器设备端冒烟测试 **2/2 通过**。真机仍未验收。
 
 ## 1. 当前状态（一句话）
 
 已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试和离线样例验证；
-**唯一未完成的是 Android 真机/模拟器上的运行期验收**（旧开发机无可用设备、模拟器无法启动；
-当前机器已配置构建环境，但尚未连接真机或安装模拟器）。请优先执行第 5 节的设备端验收。
+**Android 15/API 35 模拟器的设备端冒烟测试已通过**（MuPDF JNI、ML Kit OCR、ONNX Runtime 均实际运行）。
+尚未在物理真机验收；手工打开样例时仍能看到重排/裁切质量问题，下一步见第 8 节。
 
 ## 2. 已实现的功能
 
@@ -165,7 +166,25 @@ Microsoft Visual C++ 2015–2022 Redistributable (x64)，或确保 `MSVCP140_1.d
   只有该目录缺失时才会访问 `maven.ghostscript.com`。
 - 国内镜像需要网络；纯离线构建则依赖本机已缓存的 Gradle 依赖（`GRADLE_USER_HOME`）。
 
-## 5. 换设备后最重要的一步：设备端验收
+## 5. 设备端验收
+
+### 5.1 当前机器已完成模拟器冒烟（2026-12-22）
+
+- 宿主：ThinkPad 20MU0007CD，Windows 10 19045，WHPX 已安装且 `emulator-check accel` 报告可用。
+- SDK：Android Emulator 37.3.10.0（build 16970787）、`system-images;android-35;default;x86_64` rev 2。
+- AVD：`repdf_api35`（Pixel 6 硬件配置，Android 15 / API 35，x86_64，RAM 3 GB，data 6 GB）。
+- 执行 `.\gradlew.bat :app:connectedDebugAndroidTest --no-daemon --console=plain`（首次联网取 androidTest 依赖）：
+  **BUILD SUCCESSFUL，2/2 通过，0 failed / 0 skipped**，测试耗时 47.694 秒。
+  - `lowQualityScanPipeline`：5.275 秒；日志 `SMOKE lowQuality: pages=2 blocks=12 items=12`。
+  - `tablesFormulasPipeline`：41.062 秒；日志 `SMOKE tables: pages=19 blocks=210 items=125 groups=19`。
+  - logcat 显示从 APK 加载 x86_64 `libonnxruntime4j_jni.so`；ONNX 的 unused-initializer 警告不影响通过。
+- 随后 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 并启动 `com.repdf.app/.MainActivity` 成功；
+  首页正常显示，点击“低质扫描件”可进入阅读页并显示 OCR 重排内容。截图位于被忽略的
+  `build/repdf-home-emulator.png`、`build/repdf-reader-emulator.png`。
+- 手工检查发现阅读页存在文本右侧截断、碎片/段落断裂等视觉质量问题（不是崩溃）；需要继续调
+  OcrFlowText/版面阈值或 UI 渲染，详见第 8 节。冒烟测试断言通过不等于 UI 验收完成。
+
+### 5.2 旧开发机的阻塞与复现方法
 
 旧开发机的阻塞：没有真机；Android 模拟器缺少可用硬件虚拟化，强制 TCG 时 API 33 x86_64 长时间不 boot，
 API 26 x86 qemu 以 `1073741845` 退出；旧 SDK 中也没有 emulator/system image。因此旧机器只完成了编译、
@@ -203,7 +222,16 @@ adb devices                      # 确认设备已授权
 - 如果要在 Android Studio 里看效果：Run `app`，首页点“低质扫描件”或“带表格公式”，右上角“调试图层”
   查看 OCR 行框、语义块、顺序号和同组连线。
 
-## 6. 已完成验证的证据（旧机器）
+## 6. 已完成验证的证据
+
+### 6.1 当前机器（2026-12-22）
+
+- 重新执行 `:core:test --rerun-tasks --offline`：27 个测试通过。
+- `:app:assembleDebug --offline` 成功，APK 约 175 MB。
+- `:app:connectedDebugAndroidTest` 在 `repdf_api35` 上 2/2 通过（详见 5.1）。
+- Android Studio GUI 内的同步/运行尚未由代理验证；以上为命令行 wrapper 与 ADB 实测。
+
+### 6.2 旧机器：离线验证与核心单测
 
 - `:core:test`：**27 个单测全部通过**（`ReadingOrderTest` 3、`TokenFlowEngineTest` 5、
   `DocumentAnalyzerTest` 9、`OcrRefinementTest` 5、`LayoutHintTest` 5）。
@@ -221,8 +249,9 @@ adb devices                      # 确认设备已授权
 - 旧机器安装了 Android Studio Rabbit 3，`workspace\apk\tools\android_build\start_android_studio.cmd` 能打开
   `repdf` 工程；相关路径/启动脚本不属于本项目，换设备后不需要。
 
-**重要限制**：上面的样例验证用的 OCR 是 Windows OCR（非 ML Kit），版面模型是桌面 ONNX Runtime 跑同一份
-`LayoutDetector` 代码，不是 Android 上的实际执行结果；不能替代第 5 节的真机验收。
+**重要限制**：6.2 的样例验证用的是 Windows OCR（非 ML Kit），版面模型是桌面 ONNX Runtime 跑同一份
+`LayoutDetector` 代码，不是 Android 上的实际执行结果；不过 5.1/6.1 已另行完成模拟器设备端冒烟，
+物理真机与手工 UI 验收仍不能由它替代。
 
 ## 7. 已知问题 / 陷阱
 
@@ -243,11 +272,12 @@ adb devices                      # 确认设备已授权
 
 ## 8. 下一步建议（按优先级）
 
-1. 真机跑第 5 节的两个冒烟测试；把失败信息/截图/日志记录下来，再调 ML Kit/ONNX Runtime/MuPDF 集成。
-2. 真机打开两个示例检查首页 → 阅读视图 → 设置（字号/行距/背景/去纸底）→ 调试图层，调 InkMatte 阈值与
-   OcrFlowText 基线。
-3. 用真实样例页回归后，调整版面模型提示阈值、表格/公式聚簇策略；如需要，再训练/换更强端上版面模型。
-4. 可加阅读器基础功能（目录、搜索、书签、阅读进度）。
+1. 优先修复模拟器手工检查发现的问题：阅读页文本在屏幕右侧截断、OCR 片段/段落断裂；检查
+   OcrFlowText 的宽度计算、裁切 token 缩放以及扫描件段落合并，并用两个示例逐页回归。
+2. 继续手工验收：首页 → 两个示例的阅读视图 → 设置（字号/行距/背景/去纸底）→ 调试图层；
+   必要时调 InkMatte 阈值。
+3. 在物理真机上复跑 `:app:connectedDebugAndroidTest`；真机的性能、ABI、手势/返回键与渲染仍需实测。
+4. 用更多真实样例页回归后调版面模型提示阈值、表格/公式聚簇策略；可再加目录、搜索、书签、进度恢复。
 
 ## 9. 许可
 
@@ -258,6 +288,6 @@ adb devices                      # 确认设备已授权
 
 ## 10. 给下一个代理的最短开场
 
-“先读 `HANDOFF.md` 和 `docs/VALIDATION.md`。源码在 `repdf`；用 JDK 17 + Android SDK 35 构建。旧机器只完成
-离线验证；目标设备上先运行 `:app:connectedDebugAndroidTest`（或先在 Studio 打开 app 跑两个示例），
-把结果反馈给用户。”
+“先读 `HANDOFF.md` 和 `docs/VALIDATION.md`。源码在 `D:\WORKSPACE\repdf`；用 JDK 17 + Android SDK 35 构建，
+AVD 为 `repdf_api35`（API 35 x86_64，WHPX 可用）。模拟器冒烟测试已 2/2 通过；下一步优先修复阅读页
+文本右侧截断/段落断裂，再做真机和手工 UI 验收。”

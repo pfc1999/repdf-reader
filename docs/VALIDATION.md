@@ -2,10 +2,14 @@
 
 ## 环境与范围
 
-- 运行环境：Windows（无 Android 虚拟化加速；真机未连接）。模拟器尝试：API 33 x86_64 强制 TCG 后 6 分钟
-  仍未 boot；API 26 x86 强制 TCG 后 qemu 直接以 `1073741845` 退出。因此本轮无法进行设备端运行期验收。
-  后续已安装 Android Studio（`workspace\apk\tools\android_build`），并验证其工具链可打开本工程并通过
-  `gradlew :core:test :app:assembleDebug` 构建；但该 SDK 中没有 emulator/system image，宿主虚拟化条件也未改变。
+- **历史环境（旧机器离线验证）**：Windows（无 Android 虚拟化加速；真机未连接）。模拟器尝试：API 33 x86_64
+  强制 TCG 后 6 分钟仍未 boot；API 26 x86 强制 TCG 后 qemu 直接以 `1073741845` 退出。因此当时无法进行
+  设备端运行期验收；下述离线样例结果均来自该环境。
+- **当前环境（2026-12-22 设备端模拟器验收）**：Windows 10 19045，AMD Ryzen 5 PRO 2500U，安装 Android Studio
+  Rabbit 2 2026.2.2 Patch 3；Android Emulator 37.3.10.0（build 16970787），
+  `system-images;android-35;default;x86_64` rev 2，AVD `repdf_api35`（Pixel 6 配置，Android 15/API 35，
+  x86_64，RAM 3 GB）。`emulator-check accel` 确认 WHPX 可用。使用真实 APK、MuPDF JNI、ML Kit OCR 与
+  ONNX Runtime Android 跑 `PipelineSmokeTest`，**2/2 通过**（详见下一节）。
 - 验证对象：真正的 `:core` 代码（`DocumentAnalyzer` + `PageAnalyzer` + `ReflowBuilder`）。
 - 输入：用 PyMuPDF 按与 App 相同的分析倍率渲染两个样例 PDF 的全部页面，导出页面尺寸与图片对象
   bbox；用 Windows 自带 OCR（zh-Hans-CN，词级 bbox）代替 ML Kit，将结果换算为页面 pt 坐标。
@@ -15,10 +19,40 @@
 - 工具：`tools/validation/render_pages.py`、`winocr.ps1`、`build_tsv.py`，
   `:layoutonnx:test`、`:core:validateSamples`（`ValidationCli.kt`）。
 - 产物：`build/validation/core_report.txt`。
-- 结论边界：这验证的是**读序/段落/标题/列表/表格/公式/图注/分组**这些核心逻辑在真实样例页面上的表现；
-  MuPDF JNI 取像素与 ML Kit OCR 的实际输出仍需真机或可加速模拟器通过 `PipelineSmokeTest` 验收。
+- 结论边界：离线结果验证的是**读序/段落/标题/列表/表格/公式/图注/分组**这些核心逻辑在真实样例页面上的表现。
+  MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
+  人工视觉/交互验收仍未完成。
 
-## 当前结果（最后一次运行）
+## 当前结果：设备端模拟器验收（2026-12-22，最新）
+
+设备：`repdf_api35(AVD) - 15`，Android 15 / API 35，x86_64 AOSP `default` 镜像。
+
+执行（首次在线获取 androidTest 依赖，随后可缓存）：
+
+```powershell
+.\gradlew.bat :app:connectedDebugAndroidTest --no-daemon --console=plain
+```
+
+结果：**BUILD SUCCESSFUL，tests=2，failures=0，errors=0，skipped=0，总耗时 47.694 秒**。
+
+| 测试 | 耗时 | 设备端日志输出 |
+|---|---:|---|
+| `lowQualityScanPipeline` | 5.275 s | `SMOKE lowQuality: pages=2 blocks=12 items=12` |
+| `tablesFormulasPipeline` | 41.062 s | `SMOKE tables: pages=19 blocks=210 items=125 groups=19` |
+
+- 扫描件测试证明 ML Kit 中文 OCR 在模拟器返回了非空行，页面均为 SCANNED，重排含 crop token 与 PARAGRAPH。
+- 表格公式测试证明 19 页全部加载；`layoutHints` 非空断言通过，logcat 显示 APK 加载
+  `lib/x86_64/libonnxruntime4j_jni.so`，说明设备端 PP-DocLayout-S 推理真实执行；CAPTION、keep-together、
+  第 5 页图/表、第 8 页公式原子块断言全通过。ONNX 的 `CleanUnusedInitializersAndNodeArgs` 仅为警告。
+- 测试后 `adb install -r` 实测安装成功，`MainActivity` 冷启动成功并显示首页；点击“低质扫描件”可进入
+  阅读页并显示 OCR 重排内容。截图：`build/repdf-home-emulator.png`、`build/repdf-reader-emulator.png`
+  （构建产物、被 Git 忽略）。
+- **手工视觉检查发现的问题**：阅读页有文字在屏幕右侧截断、OCR 碎片/段落断裂、裁切块大小不一等观感问题；
+  无崩溃。冒烟断言全部通过不等于 UI 质量验收通过，需继续调 OcrFlowText/裁切/段落逻辑。
+- 测试报告：`app/build/reports/androidTests/connected/debug/index.html`；
+  XML：`app/build/outputs/androidTest-results/connected/debug/TEST-repdf_api35(AVD) - 15-_app-.xml`。
+
+## 离线核心验证结果（旧机器）
 
 | 样例 | 页数 | 重排 item | 重排块 | keep-together item | 分组 |
 |---|---:|---:|---:|---:|---:|
@@ -80,7 +114,8 @@
 - 个别参考文献条目的括号被误识别为 `〕`/`」`/`引`，因此没进入 LIST 规则，显示为 PARAGRAPH（仍按正常段落换行）。
 - 图注/引用 keep-together 组在少数地方跨度较大（含中间块）；超过 24 块时不合并，避免单 item 过长。
 - 公式内部仍可能被 OCR 识别出小碎片，目前靠“在图片对象内”规则剔除；非图片形式的公式仍依赖启发式。
-- 真机上的 ML Kit 中文 OCR 输出格式/质量与 Windows OCR 不同，需要 `PipelineSmokeTest` 实测并据此再调参。
+- ML Kit 中文 OCR 已在 Android 15 模拟器通过冒烟，但其输出格式/质量与 Windows OCR 不同；模拟器手工检查已见
+  截断/碎片问题，仍需在物理真机复测并据此调参。
 - 端上 PP-DocLayout-S 在 480×480 拉伸输入下对低分/重叠类别的区分仍有限：模型给的 FORMULA 簇有时把
   两个公式合并（仍是完整原子块，但粒度偏粗），少数 figure 会被标成 formula（按尺寸降级为 FIGURE）；
   模型不区分图内文字与正文时仍需几何规则兜底。
