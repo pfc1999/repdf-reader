@@ -9,7 +9,7 @@
   Rabbit 2 2026.2.2 Patch 3；Android Emulator 37.3.10.0（build 16970787），
   `system-images;android-35;default;x86_64` rev 2，AVD `repdf_api35`（Pixel 6 配置，Android 15/API 35，
   x86_64，RAM 3 GB）。`emulator-check accel` 确认 WHPX 可用。使用真实 APK、MuPDF JNI、ML Kit OCR 与
-  ONNX Runtime Android 跑 `PipelineSmokeTest`，**2/2 通过**（详见下一节）。
+  ONNX Runtime Android 跑 `PipelineSmokeTest`，首轮 **2/2 通过**；加入专项回归后 **3/3 通过**（见下）。
 - 验证对象：真正的 `:core` 代码（`DocumentAnalyzer` + `PageAnalyzer` + `ReflowBuilder`）。
 - 输入：用 PyMuPDF 按与 App 相同的分析倍率渲染两个样例 PDF 的全部页面，导出页面尺寸与图片对象
   bbox；用 Windows 自带 OCR（zh-Hans-CN，词级 bbox）代替 ML Kit，将结果换算为页面 pt 坐标。
@@ -23,7 +23,7 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 当前结果：设备端模拟器验收（2026-12-22，最新）
+## 首轮设备端验收（2026-12-22 21:13）
 
 设备：`repdf_api35(AVD) - 15`，Android 15 / API 35，x86_64 AOSP `default` 镜像。
 
@@ -51,6 +51,51 @@
   无崩溃。冒烟断言全部通过不等于 UI 质量验收通过，需继续调 OcrFlowText/裁切/段落逻辑。
 - 测试报告：`app/build/reports/androidTests/connected/debug/index.html`；
   XML：`app/build/outputs/androidTest-results/connected/debug/TEST-repdf_api35(AVD) - 15-_app-.xml`。
+
+## 最新结果：`带表格公式.pdf` 逐字重排专项（2026-12-22 晚间）
+
+按用户要求暂不处理低质扫描件，集中修复另一份样例的阅读效果。首轮截图暴露的问题及根因：
+
+1. **整行被裁切**：ML Kit 中文一个 `Text.Element` 往往覆盖整句（中英混排仍是一个框）；
+   旧 `PageAnalyzer.splitReflowUnits` 只在纯 CJK 时拆字，中英混合/含标点的整句被当成一个不可拆 token，
+   宽度约 1800–2300 px，远超 975 px 阅读列，Canvas 右侧直接截断。
+2. **英文单词被拆开**：仅用像素间隙猜词边界会把 `hybrid / distribution / Tongli` 等斜体字母间缝隙误当成空格。
+3. **正文行大小不一**：以前用每行各自的 OCR bbox 高度作为字号归一基准；不同上升/下降笔画和噪声导致相邻行
+   字号波动。跨页合并的两个块还各自沿用本块基准。
+4. **大标题断裂**：同一标题的两个紧邻 OCR 行被识别成两个 HEADING 块，分别换行且中间出现空洞；1.65× 标题
+   字号还把末字单独挤到第三行。
+
+修复：
+
+- `OnDeviceOcr` 保留 ML Kit 识别的文字/行框，在 2.75× 分析位图上按列投影（Otsu 阈值）求真实字形 runs。
+  汉字按单字形确定性裁切（含左右半字距，字符间由真实字形边界拼接）；英文按 OCR 空格为主要词边界，
+  对 `Transformer,PET)` 之类的标点断点再做拆分/空格；不再使用 ML Kit 不准确的 Symbol 框，也不整行缩放。
+  识别字符数与投影 runs 数不一致时有确定性合并/补齐策略；投影不可用才回退原 ML Kit 元素几何拆分。
+  本次 19 页日志均为 `pixel-split ... fallback=0`。
+- `TokenFlowEngine` 改为按合法断点取整行；标点禁止行首时把前一 token 一起推到下一行（push-out），
+  非断 Latin 串整行放不下时允许强制换行，换行处丢弃源空格宽度。另对极少数单个超宽 token 由渲染层按列宽缩放兜底。
+- `PageAnalyzer.buildTokens` 以每个段落/标题的 OCR 行高中位数作为整个块的统一字号基准；
+  `ReflowBuilder` 跨页合并扫描段落时统一采用一个基准。
+- 相邻同层级、垂直间隙 ≤ 最小行高 45% 的标题行合并为一个标题块（保留内容，选居中布局），避免标题被拆散。
+- `ReaderSettings.headingScale` 新增“标题/正文比例”滑块（1.05×–1.80×，默认 **1.30×**），
+  H2/H3 相对 H1 分别按 0.62/0.34 比例派生；正文固定为字号设置的基准大小。运行中实测从 1.30× 调到 1.60×，
+  标题重新变为三行而正文大小/行距不变；设置截图 `build/repdf-settings-heading.png`、`build/repdf-tables-heading-160.png`。
+
+最新自动化结果：
+
+- JVM：`:core:test` **35 个测试通过**（+8：混合 OCR 单元、标点 push-out/不可断串/空格丢弃、标题合并、段内字号归一、显式词间距等）。
+- 设备：`:app:connectedDebugAndroidTest --offline` 共 **3 个测试全部通过**（`tests=3 failures=0 errors=0 skipped=0`，总耗时 117.68 秒）；
+  新增 `ReflowQualityTest.tablesSampleUsesPerGlyphWrappingAndStableTypography` 用真实 ML Kit token/裁剪图验证：
+  `QUALITY tables: blocks=179 tokens=9594 overflow=0 titleLines=2`，并断言 Fig. 1 英文还原为
+  `Fig. | 1 | AC | and | DC | hybrid | distribution | system | in | Tongli | Suzhou` 等独立单词。
+- 手工验证截图：`build/repdf-tables-final-top.png`（默认 1.30×，大标题两行居中、正文行高/字大小一致、无右截断）、
+  `build/tables-fixed3-caption.png`（正文与英文图注）、`build/repdf-tables-figure2-final.png`
+  （表2/图2仍为完整原子裁切块，周围正文逐字重排）。
+
+仍待继续改善（不影响上述测试通过）：
+
+- OCR 本身会把少量英文词识别成带空格的碎片，例如 Fig. 2 的 `Topo l ogy`；不影响字形完整，但需要词典/上下文合并或换 OCR 结果后处理。
+- 个别正文段落仍被拆得偏碎（如摘要后的“拓扑及其端口…”成新块），属于版面段落合并/缩进阈值问题，下一步按目标样例继续调。
 
 ## 离线核心验证结果（旧机器）
 

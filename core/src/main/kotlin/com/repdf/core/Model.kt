@@ -107,6 +107,13 @@ data class SourceElement(
     val text: String,
     val bbox: RectF,
     val isImage: Boolean = false,
+    /**
+     * Spacing decision from an OCR provider that already split words/glyphs.
+     * null keeps the legacy geometry-based spacing heuristic in PageAnalyzer.
+     */
+    val spaceBefore: Boolean? = null,
+    /** True when the provider already produced final, indivisible reflow units. */
+    val preSplit: Boolean = false,
 )
 
 data class SourceLine(

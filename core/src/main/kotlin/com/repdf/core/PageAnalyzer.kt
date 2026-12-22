@@ -255,6 +255,7 @@ class PageAnalyzer(
         flushParagraph()
 
         assignHeadingLevels(bodyFont)
+        mergeAdjacentHeadingLines()
         return buildPageLayout(bodyFont, emptyList())
     }
 
@@ -969,6 +970,81 @@ class PageAnalyzer(
         }
     }
 
+    /**
+     * A large multi-line title can be emitted as several one-line HEADING
+     * blocks (an OCR line or layout hint interrupts it). Keeping those as
+     * separate blocks makes each fragment rewrap independently and leaves an
+     * artificial gap in the middle. Merge only tightly stacked headings of
+     * the same level, which leaves genuinely separate section headings alone.
+     */
+    private fun mergeAdjacentHeadingLines() {
+        if (blocks.size < 2) return
+        val merged = ArrayList<LayoutBlock>(blocks.size)
+        for (block in blocks) {
+            val previous = merged.lastOrNull()
+            if (previous != null && headingContinues(previous, block)) {
+                val lines = previous.lines + block.lines
+                val referenceHeight = max(
+                    1f,
+                    medianOrNull(lines.map { it.bbox.height }.filter { it > 0f })
+                        ?: previous.fontSize,
+                )
+                val tokens = ArrayList<SourceToken>(previous.tokens.size + block.tokens.size + 1)
+                tokens.addAll(previous.tokens.map { it.copy(lineHeight = referenceHeight) })
+                if (TextUtil.needsTokenSpace(previous.text, block.text) &&
+                    tokens.isNotEmpty() && !tokens.last().isWhitespace
+                ) {
+                    val first = block.tokens.firstOrNull()
+                    tokens.add(
+                        SourceToken(
+                            text = " ",
+                            bbox = RectF(previous.bbox.right, previous.bbox.top, previous.bbox.right + 0.3f * referenceHeight, previous.bbox.bottom),
+                            lineTop = first?.lineTop ?: previous.bbox.top,
+                            lineHeight = referenceHeight,
+                            lineBottom = first?.lineBottom ?: (previous.bbox.top + referenceHeight),
+                            pageIndex = page.pageIndex,
+                            isWhitespace = true,
+                            canBreakBefore = false,
+                        ),
+                    )
+                }
+                tokens.addAll(block.tokens.map { it.copy(lineHeight = referenceHeight) })
+                merged[merged.lastIndex] = previous.copy(
+                    bbox = RectF(
+                        min(previous.bbox.left, block.bbox.left),
+                        min(previous.bbox.top, block.bbox.top),
+                        max(previous.bbox.right, block.bbox.right),
+                        max(previous.bbox.bottom, block.bbox.bottom),
+                    ),
+                    lines = lines,
+                    tokens = tokens,
+                    text = TextUtil.joinTwoLines(previous.text, block.text),
+                    alignment = if (previous.alignment == TextAlignment.CENTER || block.alignment == TextAlignment.CENTER) {
+                        TextAlignment.CENTER
+                    } else {
+                        previous.alignment
+                    },
+                    lastLineFillRatio = block.lastLineFillRatio,
+                )
+            } else {
+                merged.add(block)
+            }
+        }
+        blocks.clear()
+        blocks.addAll(merged)
+    }
+
+    private fun headingContinues(previous: LayoutBlock, current: LayoutBlock): Boolean {
+        if (previous.type != BlockType.HEADING || current.type != BlockType.HEADING) return false
+        if (previous.headingLevel != current.headingLevel) return false
+        if (previous.lines.isEmpty() || current.lines.isEmpty()) return false
+        val gap = current.bbox.top - previous.bbox.bottom
+        val previousHeight = previous.lines.last().bbox.height
+        val currentHeight = current.lines.first().bbox.height
+        val maxGap = 0.45f * min(max(1f, previousHeight), max(1f, currentHeight))
+        return gap >= -0.5f * min(previousHeight, currentHeight) && gap <= maxGap
+    }
+
     private fun isCentered(line: SourceLine, regionLeft: Float, regionRight: Float): Boolean {
         val width = max(1f, regionRight - regionLeft)
         val center = (regionLeft + regionRight) / 2f
@@ -1145,6 +1221,15 @@ class PageAnalyzer(
         val out = ArrayList<SourceToken>()
         var lastNonSpaceText = ""
         var firstLine = true
+        // OCR line boxes vary a few percent with ascenders, punctuation and
+        // scan noise. A per-line height as the font-size reference makes
+        // adjacent lines visibly different after reflow. Normalize the whole
+        // paragraph/heading to one reference height instead.
+        val referenceLineHeight = max(
+            1f,
+            medianOrNull(paraLines.map { it.ref.line.bbox.height }.filter { it > 0f })
+                ?: (paraLines.firstOrNull()?.ref?.line?.bbox?.height ?: 1f),
+        )
 
         fun addSpace(line: SourceLine) {
             if (out.isEmpty() || out.last().isWhitespace) return
@@ -1153,7 +1238,7 @@ class PageAnalyzer(
                     text = " ",
                     bbox = RectF(line.bbox.left, line.bbox.top, line.bbox.left + 0.3f * line.bbox.height, line.bbox.bottom),
                     lineTop = line.bbox.top,
-                    lineHeight = max(1f, line.bbox.height),
+                    lineHeight = referenceLineHeight,
                     lineBottom = line.bbox.bottom,
                     pageIndex = page.pageIndex,
                     isWhitespace = true,
@@ -1165,7 +1250,8 @@ class PageAnalyzer(
         for (entry in paraLines) {
             val line = entry.ref.line
             val lineTop = line.bbox.top
-            val lineHeight = max(1f, line.bbox.height)
+            val rawLineHeight = max(1f, line.bbox.height)
+            val lineHeight = referenceLineHeight
             val lineBottom = line.bbox.bottom
             var elements = line.elements.filter { it.isImage || it.text.isNotBlank() }.sortedBy { it.bbox.left }
             if (elements.isEmpty()) {
@@ -1187,7 +1273,7 @@ class PageAnalyzer(
             var previousElement: SourceElement? = null
             for (element in elements) {
                 if (element.isImage) {
-                    if (previousElement != null && element.bbox.left - previousElement.bbox.right > 0.2f * lineHeight) addSpace(line)
+                    if (previousElement != null && element.bbox.left - previousElement.bbox.right > 0.2f * rawLineHeight) addSpace(line)
                     out.add(
                         SourceToken(
                             text = "",
@@ -1209,12 +1295,17 @@ class PageAnalyzer(
                     val pieceText = TextUtil.normalizeLine(piece.text)
                     if (pieceText.isEmpty()) continue
                     if (previousElement != null && pieceIndex == 0) {
-                        val gap = piece.bbox.left - previousElement.bbox.right
-                        val boundaryCjk = lastCharIsCjk(lastNonSpaceText) && TextUtil.isCjk(pieceText.first())
-                        if (gap > 0.2f * lineHeight && !boundaryCjk) addSpace(line)
+                        val explicitSpace = element.spaceBefore
+                        if (explicitSpace == true) {
+                            addSpace(line)
+                        } else if (explicitSpace == null) {
+                            val gap = piece.bbox.left - previousElement.bbox.right
+                            val boundaryCjk = lastCharIsCjk(lastNonSpaceText) && TextUtil.isCjk(pieceText.first())
+                            if (gap > 0.2f * rawLineHeight && !boundaryCjk) addSpace(line)
+                        }
                     }
 
-                    val subElements = if (TextUtil.isCjkOnly(pieceText) && pieceText.length > 1) splitCjkChars(piece) else listOf(piece)
+                    val subElements = if (element.preSplit) listOf(piece) else splitReflowUnits(piece)
                     for (sub in subElements) {
                         val subText = TextUtil.normalizeLine(sub.text)
                         if (subText.isEmpty()) continue
@@ -1253,22 +1344,61 @@ class PageAnalyzer(
         for (part in parts) {
             val weight = part.sumOf { TextUtil.charWidthEstimate(it).toDouble() }.toFloat()
             val width = element.bbox.width * weight / max(0.001f, totalWeight)
-            result.add(SourceElement(part, RectF(x, element.bbox.top, x + width, element.bbox.bottom)))
+            result.add(element.copy(text = part, bbox = RectF(x, element.bbox.top, x + width, element.bbox.bottom)))
             x += width
         }
         return result
     }
 
-    private fun splitCjkChars(element: SourceElement): List<SourceElement> {
+    /**
+     * ML Kit often returns a complete Chinese phrase (sometimes mixed with
+     * Latin text, units or punctuation) as one element. Treating that element
+     * as one crop token makes it impossible to wrap: the token is wider than
+     * the reading column and gets clipped at the right edge. Split it into
+     * individual CJK glyphs plus short non-CJK runs (words/numbers), and
+     * distribute the original OCR bounding box proportionally.
+     *
+     * The source is an image, so a sub-token keeps its own slice of the OCR
+     * box as its crop. Keeping Latin/digit runs together preserves units such
+     * as "10kV" and ordinary English words while still allowing line breaks
+     * between them and Chinese characters.
+     */
+    private fun splitReflowUnits(element: SourceElement): List<SourceElement> {
         val text = element.text
         if (text.length <= 1) return listOf(element)
-        val cell = element.bbox.width / text.length
-        return text.mapIndexed { i, ch ->
-            SourceElement(
-                ch.toString(),
-                RectF(element.bbox.left + i * cell, element.bbox.top, element.bbox.left + (i + 1) * cell, element.bbox.bottom),
-            )
+        val ranges = ArrayList<IntRange>()
+        var start = 0
+        while (start < text.length) {
+            var end = start + 1
+            if (!TextUtil.isCjk(text[start])) {
+                while (end < text.length && !TextUtil.isCjk(text[end])) end++
+            }
+            ranges.add(start until end)
+            start = end
         }
+        if (ranges.size <= 1) return listOf(element)
+
+        val weights = ranges.map { range ->
+            range.sumOf { index -> TextUtil.charWidthEstimate(text[index]).toDouble() }.toFloat().coerceAtLeast(0.01f)
+        }
+        val totalWeight = weights.sum().coerceAtLeast(0.01f)
+        val result = ArrayList<SourceElement>(ranges.size)
+        var x = element.bbox.left
+        for ((index, range) in ranges.withIndex()) {
+            val nextX = if (index == ranges.lastIndex) {
+                element.bbox.right
+            } else {
+                x + element.bbox.width * weights[index] / totalWeight
+            }
+            result.add(
+                SourceElement(
+                    text.substring(range),
+                    RectF(x, element.bbox.top, nextX, element.bbox.bottom),
+                ),
+            )
+            x = nextX
+        }
+        return result
     }
 
     private fun buildPageLayout(bodyFont: Float, extraExcluded: List<ExcludedLine>): PageLayout {

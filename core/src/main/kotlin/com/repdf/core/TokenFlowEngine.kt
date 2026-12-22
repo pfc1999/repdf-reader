@@ -55,85 +55,109 @@ object TokenFlowEngine {
     ): FlowLayoutResult {
         if (tokens.isEmpty() || maxWidthPx <= 0f) return FlowLayoutResult(emptyList(), emptyList(), 0f)
 
-        class WorkingLine {
-            val indices = ArrayList<Int>()
-            val xs = ArrayList<Float>()
-            var indent = 0f
-            var hasNonSpace = false
-            var lastNonSpaceEnd = 0f
-            var lastNonSpaceToken: FlowToken? = null
-        }
-
-        val lines = ArrayList<WorkingLine>()
-        var current = WorkingLine().also { it.indent = firstLineIndentPx; lines.add(it) }
-        var x = firstLineIndentPx
-
-        fun startNewLine() {
-            current = WorkingLine().also { it.indent = restLineIndentPx; lines.add(it) }
-            x = restLineIndentPx
-        }
-
-        for (i in tokens.indices) {
-            val token = tokens[i]
+        // Spaces belong to the gap before the following token. They are kept
+        // inside a line, but disappear at a wrap point (never indenting a new
+        // line or contributing to its measured width).
+        val tokenIndices = ArrayList<Int>()
+        val leadingSpaces = ArrayList<Float>()
+        var pendingSpace = 0f
+        for ((index, token) in tokens.withIndex()) {
             if (token.isSpace) {
-                if (!current.hasNonSpace) continue
-                current.indices.add(i)
-                current.xs.add(x)
-                x += token.widthPx
-                continue
+                pendingSpace += token.widthPx
+            } else {
+                tokenIndices.add(index)
+                leadingSpaces.add(pendingSpace)
+                pendingSpace = 0f
             }
-
-            val prev = current.lastNonSpaceToken
-            val breakRulesAllow = token.canBreakBefore &&
-                (token.text.isEmpty() || token.text.first() !in noBreakBefore) &&
-                (prev == null || prev.text.isEmpty() || prev.text.last() !in noBreakAfter)
-            val wouldOverflow = x + token.widthPx > maxWidthPx + 0.01f
-
-            if (current.hasNonSpace && wouldOverflow && breakRulesAllow) {
-                startNewLine()
-            }
-
-            current.indices.add(i)
-            current.xs.add(x)
-            current.hasNonSpace = true
-            x += token.widthPx
-            current.lastNonSpaceEnd = x
-            current.lastNonSpaceToken = token
         }
+        val count = tokenIndices.size
+        if (count == 0) return FlowLayoutResult(emptyList(), emptyList(), 0f)
 
-        val validLines = lines.filter { it.hasNonSpace }
-        if (validLines.isEmpty()) return FlowLayoutResult(emptyList(), emptyList(), 0f)
+        fun canBreakBefore(position: Int): Boolean {
+            if (position <= 0) return true
+            val current = tokens[tokenIndices[position]]
+            val previous = tokens[tokenIndices[position - 1]]
+            if (!current.canBreakBefore) return false
+            if (current.text.isNotEmpty() && current.text.first() in noBreakBefore) return false
+            if (previous.text.isNotEmpty() && previous.text.last() in noBreakAfter) return false
+            return true
+        }
 
         val placed = ArrayList<PlacedToken>()
         val outLines = ArrayList<FlowLine>()
-        for ((lineIndex, line) in validLines.withIndex()) {
-            val contentWidth = line.lastNonSpaceEnd - line.indent
-            val shift = when (alignment) {
-                TextAlignment.CENTER -> (maxWidthPx - contentWidth) / 2f - line.indent
-                TextAlignment.END -> maxWidthPx - contentWidth - line.indent
-                else -> 0f
+        val epsilon = 0.01f
+        var start = 0
+        var lineIndex = 0
+
+        while (start < count) {
+            var indent = (if (lineIndex == 0) firstLineIndentPx else restLineIndentPx).coerceAtLeast(0f)
+            val firstWidth = tokens[tokenIndices[start]].widthPx
+            // Never let indentation alone make a token overflow. This matters
+            // for wide Latin/equation crops and for large user font sizes.
+            if (indent + firstWidth > maxWidthPx + epsilon) {
+                indent = (maxWidthPx - firstWidth).coerceAtLeast(0f)
             }
-            var minX = Float.POSITIVE_INFINITY
-            var maxX = Float.NEGATIVE_INFINITY
-            for (k in line.indices.indices) {
-                val tokenIndex = line.indices[k]
+
+            var x = indent
+            var farthestFitting = -1
+            var farthestLegalBreak = -1
+            var position = start
+            while (position < count) {
+                val gap = if (position == start) 0f else leadingSpaces[position]
+                val nextX = x + gap + tokens[tokenIndices[position]].widthPx
+                if (nextX > maxWidthPx + epsilon) break
+                x = nextX
+                farthestFitting = position
+                // A line may end here only when starting the next non-space
+                // token on a fresh line is allowed by the kinsoku rules.
+                if (position == count - 1 || canBreakBefore(position + 1)) {
+                    farthestLegalBreak = position
+                }
+                position++
+            }
+
+            // Prefer the longest legal line. If punctuation or an unbreakable
+            // run makes that impossible, push the preceding token(s) to the
+            // next line instead of letting them paint outside the viewport.
+            var end = farthestLegalBreak
+            if (end < start) end = farthestFitting
+            // A single token wider than the complete line is still kept
+            // intact here; the renderer caps its draw width to the viewport.
+            if (end < start) end = start
+
+            var measuredEnd = indent
+            for (position in start..end) {
+                if (position > start) measuredEnd += leadingSpaces[position]
+                measuredEnd += tokens[tokenIndices[position]].widthPx
+            }
+            val contentWidth = (measuredEnd - indent).coerceAtLeast(0f)
+            val firstX = when (alignment) {
+                TextAlignment.CENTER -> ((maxWidthPx - contentWidth) / 2f).coerceAtLeast(0f)
+                TextAlignment.END -> (maxWidthPx - contentWidth).coerceAtLeast(0f)
+                else -> indent
+            }
+
+            var cursor = firstX
+            val lineTokenIndices = ArrayList<Int>(end - start + 1)
+            for (position in start..end) {
+                if (position > start) cursor += leadingSpaces[position]
+                val tokenIndex = tokenIndices[position]
                 val token = tokens[tokenIndex]
-                if (token.isSpace) continue
-                val px = line.xs[k] + shift
-                placed.add(PlacedToken(tokenIndex, px, lineIndex * lineHeightPx + token.topOffsetPx))
-                if (px < minX) minX = px
-                if (px + token.widthPx > maxX) maxX = px + token.widthPx
+                placed.add(PlacedToken(tokenIndex, cursor, lineIndex * lineHeightPx + token.topOffsetPx))
+                lineTokenIndices.add(tokenIndex)
+                cursor += token.widthPx
             }
-            if (minX == Float.POSITIVE_INFINITY) continue
             outLines.add(
                 FlowLine(
-                    tokenIndices = line.indices.filter { !tokens[it].isSpace },
-                    startX = minX,
-                    endX = maxX,
+                    tokenIndices = lineTokenIndices,
+                    startX = firstX,
+                    endX = cursor,
                     heightPx = lineHeightPx,
                 ),
             )
+            lineIndex++
+            start = end + 1
         }
-        return FlowLayoutResult(outLines, placed, validLines.size * lineHeightPx)
+        return FlowLayoutResult(outLines, placed, lineIndex * lineHeightPx)
     }
 }

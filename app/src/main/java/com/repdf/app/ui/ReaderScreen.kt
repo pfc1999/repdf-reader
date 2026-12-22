@@ -329,11 +329,12 @@ private fun BlockView(
     val isHeading = block.kind == ReflowBlockType.HEADING
     val isCaption = block.kind == ReflowBlockType.CAPTION
     val isAtomic = block.kind == ReflowBlockType.FIGURE || block.kind == ReflowBlockType.TABLE || block.kind == ReflowBlockType.FORMULA
+    val titleRatio = settings.headingScale.coerceIn(1.05f, 1.8f)
     val headingScale = when (block.headingLevel ?: 3) {
-        1 -> 1.65f
-        2 -> 1.38f
-        3 -> 1.18f
-        else -> 1.2f
+        1 -> titleRatio
+        2 -> 1f + (titleRatio - 1f) * 0.62f
+        3 -> 1f + (titleRatio - 1f) * 0.34f
+        else -> 1.04f + (titleRatio - 1f) * 0.25f
     }
     val sizeSp = when {
         isHeading -> baseSp * headingScale
@@ -486,8 +487,8 @@ private fun OcrFlowText(
         }
         val firstIndentPx = glyphPx * block.firstLineIndentEm
         val restIndentPx = glyphPx * block.hangingIndentEm
-        val flowTokens = remember(crops, glyphPx) {
-            buildFlowTokens(content.tokens, crops, glyphPx)
+        val flowTokens = remember(crops, glyphPx, maxWidthPx) {
+            buildFlowTokens(content.tokens, crops, glyphPx, maxWidthPx)
         }
         val layout = remember(flowTokens, maxWidthPx, lineHeightPx, firstIndentPx, restIndentPx, block.alignment) {
             TokenFlowEngine.layout(
@@ -516,15 +517,15 @@ private fun OcrFlowText(
                     val token = content.tokens.getOrNull(placed.index) ?: continue
                     if (token.isWhitespace) continue
                     val crop = loaded.getOrNull(placed.index) ?: continue
-                    val factor = glyphPx / max(1f, token.lineHeight)
-                    val targetWidth = crop.image.width * factor / crop.renderScale
-                    val targetHeight = crop.image.height * factor / crop.renderScale
+                    val flowToken = flowTokens.getOrNull(placed.index) ?: continue
+                    val targetWidth = max(1, flowToken.widthPx.roundToInt())
+                    val targetHeight = max(1, flowToken.heightPx.roundToInt())
                     drawImage(
                         image = crop.image,
                         srcOffset = IntOffset.Zero,
                         srcSize = IntSize(crop.image.width, crop.image.height),
                         dstOffset = IntOffset(placed.x.roundToInt(), placed.y.roundToInt()),
-                        dstSize = IntSize(max(1, targetWidth.roundToInt()), max(1, targetHeight.roundToInt())),
+                        dstSize = IntSize(targetWidth, targetHeight),
                         filterQuality = FilterQuality.High,
                     )
                 }
@@ -533,7 +534,12 @@ private fun OcrFlowText(
     }
 }
 
-private fun buildFlowTokens(tokens: List<OcrToken>, crops: List<TokenCrop?>?, glyphPx: Float): List<FlowToken> {
+private fun buildFlowTokens(
+    tokens: List<OcrToken>,
+    crops: List<TokenCrop?>?,
+    glyphPx: Float,
+    maxWidthPx: Float,
+): List<FlowToken> {
     val result = ArrayList<FlowToken>(tokens.size)
     for ((index, token) in tokens.withIndex()) {
         if (token.isWhitespace) {
@@ -559,14 +565,18 @@ private fun buildFlowTokens(tokens: List<OcrToken>, crops: List<TokenCrop?>?, gl
             )
         } else {
             val factor = glyphPx / max(1f, token.lineHeight)
-            val widthPx = max(1f, crop.image.width * factor / crop.renderScale)
-            val heightPx = crop.image.height * factor / crop.renderScale
-            val topOffsetPx = ((token.crop?.top ?: token.lineTop) - token.lineTop) * factor
+            val naturalWidth = max(1f, crop.image.width * factor / crop.renderScale)
+            val naturalHeight = crop.image.height * factor / crop.renderScale
+            // Rare unbreakable runs (URLs, equations or a phrase ML Kit returns
+            // as one element) must not paint outside the canvas. Scale only an
+            // individually oversized token down to the available width.
+            val fit = if (maxWidthPx > 0f && naturalWidth > maxWidthPx) maxWidthPx / naturalWidth else 1f
+            val topOffsetPx = ((token.crop?.top ?: token.lineTop) - token.lineTop) * factor * fit
             result.add(
                 FlowToken(
                     text = token.text,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
+                    widthPx = naturalWidth * fit,
+                    heightPx = naturalHeight * fit,
                     topOffsetPx = topOffsetPx,
                     canBreakBefore = token.canBreakBefore,
                 ),
@@ -606,6 +616,16 @@ private fun SettingsDialog(
                     onValueChange = { value -> onUpdate { it.copy(lineSpacing = value) } },
                     valueRange = 1.2f..2.2f,
                     steps = 9,
+                )
+                Text(
+                    "标题/正文比例 ${String.format(Locale.US, "%.2f", settings.headingScale)}×",
+                    fontSize = 14.sp,
+                )
+                Slider(
+                    value = settings.headingScale,
+                    onValueChange = { value -> onUpdate { it.copy(headingScale = value) } },
+                    valueRange = 1.05f..1.8f,
+                    steps = 14,
                 )
                 Text("阅读背景", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
                 Row(

@@ -25,6 +25,58 @@ class DocumentAnalyzerTest {
     }
 
     @Test
+    fun `tightly stacked scanned heading lines merge into one centered heading`() {
+        val lines = listOf(
+            textLine("面向交直流混合配电应用的电力电子", 40f, 30f, 520f, height = 24f, fontSize = 16.5f),
+            textLine("变压器", 200f, 57f, 180f, height = 24f, fontSize = 16.5f),
+            textLine("本文研究电力电子变压器的电路拓扑设计。", 40f, 100f, 520f, height = 13f, fontSize = 9f),
+            textLine("第二行说明其应用场景和控制策略。", 40f, 120f, 520f, height = 13f, fontSize = 9f),
+        )
+        val result = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED)))
+        val headings = result.blocks.filter { it.type == BlockType.HEADING }
+        assertEquals(1, headings.size)
+        assertEquals(2, headings[0].lines.size)
+        assertTrue(headings[0].text.contains("配电应用"))
+        assertTrue(headings[0].text.endsWith("变压器"))
+        assertEquals(TextAlignment.CENTER, headings[0].alignment)
+    }
+
+    @Test
+    fun `ocr token line heights are normalized within one paragraph`() {
+        val lines = listOf(
+            textLine("第一行文字高度略有不同但属于同一段", 50f, 100f, 400f, height = 20f, fontSize = 11f),
+            textLine("第二行的检测框比第一行高一些仍属同段", 50f, 137f, 400f, height = 26f, fontSize = 11f),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED)))
+        val paragraph = layout.blocks.single { it.type == BlockType.PARAGRAPH }
+        val heights = paragraph.tokens.filterNot { it.isWhitespace }.map { it.lineHeight }.distinct()
+        assertEquals(1, heights.size)
+        assertEquals(23f, heights.single(), 0.01f)
+    }
+
+    @Test
+    fun `explicit OCR word spacing is preserved`() {
+        val elements = listOf(
+            SourceElement("Transformer,", RectF(50f, 100f, 130f, 116f), spaceBefore = false, preSplit = true),
+            SourceElement("PET", RectF(134f, 100f, 154f, 116f), spaceBefore = true, preSplit = true),
+            SourceElement("是", RectF(156f, 100f, 166f, 116f), spaceBefore = false, preSplit = true),
+            SourceElement("电力", RectF(166f, 100f, 180f, 116f), spaceBefore = false, preSplit = true),
+            SourceElement("设备", RectF(182f, 100f, 196f, 116f), spaceBefore = false, preSplit = true),
+        )
+        val lines = listOf(
+            textLine("Transformer, PET是电力设备", 50f, 100f, 146f, height = 16f, fontSize = 12f, elements = elements),
+        )
+        val doc = ReflowBuilder.build(
+            DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED))),
+        )
+        val content = doc.blocks.first().content as ScannedBlockContent
+        assertEquals(
+            listOf("Transformer,", " ", "PET", "是", "电力", "设备"),
+            content.tokens.map { it.text },
+        )
+    }
+
+    @Test
     fun `figure caption and citing paragraph are one keep-together item`() {
         val figureBox = RectF(120f, 180f, 480f, 360f)
         val lines = listOf(
@@ -151,6 +203,29 @@ class DocumentAnalyzerTest {
         assertEquals("测", tokens[0].text)
         assertEquals(30f, tokens[0].crop!!.width, 0.01f)
         assertEquals(30f, tokens[1].crop!!.width, 0.01f)
+    }
+
+    @Test
+    fun `mixed cjk latin ocr element becomes graphemes and a kept latin run`() {
+        val elements = listOf(SourceElement("电力电子变压器(Power)测试", RectF(100f, 100f, 300f, 116f)))
+        val lines = listOf(
+            textLine("电力电子变压器(Power)测试", 100f, 100f, 200f, 16f, 12f, elements = elements),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED)))
+        val doc = ReflowBuilder.build(layout)
+        val content = doc.blocks.first().content as ScannedBlockContent
+        val tokens = content.tokens
+        assertEquals(
+            listOf("电", "力", "电", "子", "变", "压", "器", "(Power)", "测", "试"),
+            tokens.map { it.text },
+        )
+        // Crop boxes tile the original element and every unit is independently
+        // placeable, so a full OCR phrase cannot force a line off-screen.
+        assertEquals(100f, tokens.first().crop!!.left, 0.01f)
+        assertEquals(300f, tokens.last().crop!!.right, 0.01f)
+        assertEquals(200f, tokens.sumOf { it.crop!!.width.toDouble() }.toFloat(), 0.05f)
+        assertTrue(tokens.all { it.crop != null && it.crop!!.width > 0f })
+        assertTrue(tokens.first { it.text == "(Power)" }.canBreakBefore)
     }
 
     @Test

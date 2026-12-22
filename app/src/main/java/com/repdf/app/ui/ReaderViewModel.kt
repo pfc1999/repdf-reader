@@ -31,6 +31,8 @@ fun ReaderTheme.isDark(): Boolean = this == ReaderTheme.NIGHT
 data class ReaderSettings(
     val fontSizeSp: Float = 18f,
     val lineSpacing: Float = 1.65f,
+    /** Size of a level-1 heading relative to body text; lower levels derive from it. */
+    val headingScale: Float = 1.30f,
     val horizontalPaddingDp: Float = 20f,
     val theme: ReaderTheme = ReaderTheme.PAPER,
     val removePaperBackground: Boolean = true,

@@ -9,13 +9,15 @@
 > `local.properties`、项目 Gradle JDK 和用户环境变量已指向这些路径。已用项目 wrapper
 > 离线构建成功并重新执行 `:core:test`（27 个通过）。同日补装 Android Emulator 37.3.10、
 > `system-images;android-35;default;x86_64`，创建 AVD `repdf_api35`（Pixel 6，Android 15/API 35）；
-> 宿主 **WHPX 可用**，模拟器设备端冒烟测试 **2/2 通过**。真机仍未验收。
+> 宿主 **WHPX 可用**，模拟器以**可见窗口**运行并完成冒烟。随后完成 `带表格公式.pdf` 的逐字裁切
+> 重排专项：`:core:test` 35 个通过，设备端 3/3 通过（含新的排版质量回归），真机仍未验收。
 
 ## 1. 当前状态（一句话）
 
-已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试和离线样例验证；
-**Android 15/API 35 模拟器的设备端冒烟测试已通过**（MuPDF JNI、ML Kit OCR、ONNX Runtime 均实际运行）。
-尚未在物理真机验收；手工打开样例时仍能看到重排/裁切质量问题，下一步见第 8 节。
+已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试、离线样例验证
+和 Android 15/API 35 模拟器设备端冒烟（MuPDF JNI、ML Kit OCR、ONNX Runtime 均实际运行）。
+`带表格公式.pdf` 已从整句裁切改为**像素投影逐字裁切**：正文不再右侧截断、字号一致、英文词间距修正，
+标题不再被拆成多块，并可调“标题/正文比例”。物理真机仍未验收；其余残留见第 8 节。
 
 ## 2. 已实现的功能
 
@@ -174,17 +176,47 @@ Microsoft Visual C++ 2015–2022 Redistributable (x64)，或确保 `MSVCP140_1.d
 - SDK：Android Emulator 37.3.10.0（build 16970787）、`system-images;android-35;default;x86_64` rev 2。
 - AVD：`repdf_api35`（Pixel 6 硬件配置，Android 15 / API 35，x86_64，RAM 3 GB，data 6 GB）。
 - 执行 `.\gradlew.bat :app:connectedDebugAndroidTest --no-daemon --console=plain`（首次联网取 androidTest 依赖）：
-  **BUILD SUCCESSFUL，2/2 通过，0 failed / 0 skipped**，测试耗时 47.694 秒。
-  - `lowQualityScanPipeline`：5.275 秒；日志 `SMOKE lowQuality: pages=2 blocks=12 items=12`。
-  - `tablesFormulasPipeline`：41.062 秒；日志 `SMOKE tables: pages=19 blocks=210 items=125 groups=19`。
+  首轮 **2/2 通过**（47.694 秒）；加入专项回归后最终 **3/3 通过，0 failed / 0 skipped**（117.68 秒）。
+  - `lowQualityScanPipeline`：通过（最终 5.659 秒；专项修复未改低质扫描件算法）。
+  - `tablesFormulasPipeline`：通过（最终 48.009 秒）。
+  - `ReflowQualityTest.tablesSampleUsesPerGlyphWrappingAndStableTypography`：通过（62.774 秒）；
+    最终 `QUALITY tables: blocks=179 tokens=9594 overflow=0 titleLines=2`。
   - logcat 显示从 APK 加载 x86_64 `libonnxruntime4j_jni.so`；ONNX 的 unused-initializer 警告不影响通过。
 - 随后 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 并启动 `com.repdf.app/.MainActivity` 成功；
   首页正常显示，点击“低质扫描件”可进入阅读页并显示 OCR 重排内容。截图位于被忽略的
   `build/repdf-home-emulator.png`、`build/repdf-reader-emulator.png`。
-- 手工检查发现阅读页存在文本右侧截断、碎片/段落断裂等视觉质量问题（不是崩溃）；需要继续调
-  OcrFlowText/版面阈值或 UI 渲染，详见第 8 节。冒烟测试断言通过不等于 UI 验收完成。
+- 首轮手工检查发现右侧截断、碎片/段落断裂；针对 `带表格公式.pdf` 的修复与最终效果见 5.2。
+- 模拟器必须带窗口运行才能直接观察：`emulator.exe -avd repdf_api35 -no-audio -no-boot-anim -no-snapshot-load
+  -gpu swiftshader_indirect -memory 3072 -cores 4`（不要加 `-no-window`）。窗口标题
+  `Android Emulator - repdf_api35:5554`，可同时用 `adb shell screencap` 留截图。
 
-### 5.2 旧开发机的阻塞与复现方法
+### 5.2 `带表格公式.pdf` 逐字裁切重排专项（2026-12-22 晚间）
+
+用户要求先聚焦这份样例，暂不调低质扫描件。修复内容：
+
+- **整行 token 导致右截断**：`OnDeviceOcr` 现在保留 ML Kit 文字/行框，在分析位图上用 Otsu 阈值逐列投影，
+  取真实字形边界；CJK 每字一个 crop token（含左右半字距），英文按词保持整词（词内子片段 no-break，
+  合成空格清除碎片间隙）。投影不可用/对齐异常才回退旧 ML Kit 元素几何拆分。目标样例 19 页日志均
+  `pixel-split ... fallback=0`。
+- **英文词间距**：优先尊重 ML Kit 行文字的 OCR 空格；标点（如 `Transformer,PET)`）根据字形/标点边界
+  拆出单词并插入显式空格；以行盒高度判断大间隙，避免把斜体单词内部字距误断词。
+- **行尾截断/溢出**：`TokenFlowEngine` 按合法断点贪心取行；标点不能行首时把前一个 token 一起 push 到
+  下一行；不可断的 Latin 串实在放不下才强制换行；换行点丢弃空格宽度；单个仍超宽 token 在渲染层等比缩到列宽。
+- **字号一致**：`PageAnalyzer.buildTokens` 对一个块用 OCR 行高中位数作统一参考（不再每行各自为政）；
+  `ReflowBuilder` 跨页合并扫描段时也统一参考高度。标题/正文比例设置见 `ReaderSettings.headingScale`
+  （Aa 设置新增滑块，1.05×–1.80×，默认1.30×；H2/H3系数0.62/0.34）。正文始终是设置的字号基准。
+- **标题断块**：相邻同层级且间隙≤较小行高45%的 HEADING 块合并，并把紧邻标题行连成一个居中大标题，
+  默认1.30×下完整标题两行居中，不再把末字单独挤出。段落/列表/图注的原始排版属性不变。
+- **新增回归测试**：`ReflowQualityTest` 用真实设备 OCR token/裁剪图检查无边列溢出、块内单一字号基准、
+  Fig.1 英文还原为独立单词、标题合并为两行居中。JVM 测试由27增至 **35 个通过**；设备端最终 **3/3 通过**。
+- **实测截图（被 Git 忽略）**：`build/repdf-tables-final-top.png`（默认1.30×最终首页正文）、
+  `build/repdf-settings-heading.png`（设置滑块）、`build/repdf-tables-heading-160.png`（调到1.60×；
+  标题变三行而正文不变）、`build/tables-fixed3-caption.png`（英文图注）、
+  `build/repdf-tables-figure2-final.png`（表2/图2原子块与周围正文）。
+- **尚未完美**：OCR 会把少量英文单词识别成带空格的碎片（如 Fig.2 的 `Topo l ogy`）；个别段落仍被拆得偏碎；
+  这些是后续 OCR 后处理/段落合并阈值工作，不属于右截断回归。详见 `docs/VALIDATION.md`。
+
+### 5.3 旧开发机的阻塞与复现方法
 
 旧开发机的阻塞：没有真机；Android 模拟器缺少可用硬件虚拟化，强制 TCG 时 API 33 x86_64 长时间不 boot，
 API 26 x86 qemu 以 `1073741845` 退出；旧 SDK 中也没有 emulator/system image。因此旧机器只完成了编译、
@@ -226,9 +258,9 @@ adb devices                      # 确认设备已授权
 
 ### 6.1 当前机器（2026-12-22）
 
-- 重新执行 `:core:test --rerun-tasks --offline`：27 个测试通过。
+- `:core:test --rerun-tasks --offline`：最终 **35 个测试通过**（专项修复后）。
 - `:app:assembleDebug --offline` 成功，APK 约 175 MB。
-- `:app:connectedDebugAndroidTest` 在 `repdf_api35` 上 2/2 通过（详见 5.1）。
+- `:app:connectedDebugAndroidTest --offline` 在可见窗口的 `repdf_api35` 上最终 **3/3 通过**（详见 5.1/5.2）。
 - Android Studio GUI 内的同步/运行尚未由代理验证；以上为命令行 wrapper 与 ADB 实测。
 
 ### 6.2 旧机器：离线验证与核心单测
@@ -272,10 +304,9 @@ adb devices                      # 确认设备已授权
 
 ## 8. 下一步建议（按优先级）
 
-1. 优先修复模拟器手工检查发现的问题：阅读页文本在屏幕右侧截断、OCR 片段/段落断裂；检查
-   OcrFlowText 的宽度计算、裁切 token 缩放以及扫描件段落合并，并用两个示例逐页回归。
-2. 继续手工验收：首页 → 两个示例的阅读视图 → 设置（字号/行距/背景/去纸底）→ 调试图层；
-   必要时调 InkMatte 阈值。
+1. 继续处理 `带表格公式.pdf` 的残留：OCR 后处理合并被识别成碎片的英文词（如 `Topo l ogy`），以及
+   大段正文被拆碎的版面阈值；随后翻查第 5–19 页的表/公式/图注/实验波形图与跨页段落。
+2. 低质扫描件暂缓：其算法未针对专项改动，之后单独手工验收去纸底、字号一致性与段落合并。
 3. 在物理真机上复跑 `:app:connectedDebugAndroidTest`；真机的性能、ABI、手势/返回键与渲染仍需实测。
 4. 用更多真实样例页回归后调版面模型提示阈值、表格/公式聚簇策略；可再加目录、搜索、书签、进度恢复。
 
@@ -289,5 +320,6 @@ adb devices                      # 确认设备已授权
 ## 10. 给下一个代理的最短开场
 
 “先读 `HANDOFF.md` 和 `docs/VALIDATION.md`。源码在 `D:\WORKSPACE\repdf`；用 JDK 17 + Android SDK 35 构建，
-AVD 为 `repdf_api35`（API 35 x86_64，WHPX 可用）。模拟器冒烟测试已 2/2 通过；下一步优先修复阅读页
-文本右侧截断/段落断裂，再做真机和手工 UI 验收。”
+AVD 为 `repdf_api35`（API 35 x86_64，WHPX 可用）。模拟器需带窗口运行；设备测试 3/3 通过。
+已完成 `带表格公式.pdf` 逐字裁切、英文词间距、段内字号统一、标题合并与比例滑块；下一步处理残留的
+OCR 英文碎片/段落阈值，再跑真机验收。”
