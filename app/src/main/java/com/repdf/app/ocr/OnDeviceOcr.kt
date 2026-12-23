@@ -8,6 +8,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.repdf.core.RectF
+import com.repdf.core.InkGeometry
 import com.repdf.core.SourceElement
 import com.repdf.core.SourceLine
 import com.repdf.core.TextUtil
@@ -156,13 +157,9 @@ class OnDeviceOcr : Closeable {
         val threshold = otsuThreshold(luma, bitmapWidth, left, top, right, bottom)
         if (threshold < 0) return null
 
-        val columnInk = IntArray(right - left)
-        for (y in top until bottom) {
-            val row = y * bitmapWidth
-            for (x in left until right) {
-                if (luma[row + x] <= threshold) columnInk[x - left]++
-            }
-        }
+        val columnInk = InkGeometry.columnInkCounts(
+            luma, bitmapWidth, left, top, right, bottom, threshold,
+        )
 
         val runs = ArrayList<InkRun>()
         var runStart = -1
@@ -270,6 +267,9 @@ class OnDeviceOcr : Closeable {
         }
 
         val result = ArrayList<SourceElement>(units.size)
+        val lineHeightPx = bottom - top
+        val maxVerticalExtension = InkGeometry.maxVerticalExtension(lineHeightPx)
+        val verticalGapTolerance = InkGeometry.verticalGapTolerance(lineHeightPx)
         for (index in units.indices) {
             val unit = units[index]
             var boxLeft = unit.start.toFloat()
@@ -288,10 +288,27 @@ class OnDeviceOcr : Closeable {
             }
             val widthPx = boxRight - boxLeft
             if (widthPx < 0.5f) return null
+            // ML Kit's line box can stop at the descender. Superscripts,
+            // subscripts and decorative underline strokes may sit outside it;
+            // grow only this token's crop, and only through ink adjacent to its
+            // own columns. Crop top/bottom relative to lineTop still drives the
+            // baseline offset in the flow renderer.
+            val vertical = InkGeometry.extendVerticalBounds(
+                luma = luma,
+                bitmapWidth = bitmapWidth,
+                bitmapHeight = bitmapHeight,
+                threshold = threshold,
+                left = unit.start,
+                right = unit.end,
+                lineTop = top,
+                lineBottom = bottom,
+                maxExtension = maxVerticalExtension,
+                gapTolerance = verticalGapTolerance,
+            )
             result.add(
                 SourceElement(
                     text = unit.text,
-                    bbox = RectF(boxLeft / scale, top / scale, boxRight / scale, bottom / scale),
+                    bbox = RectF(boxLeft / scale, vertical.top / scale, boxRight / scale, vertical.bottom / scale),
                     spaceBefore = spaces[index],
                     preSplit = true,
                 ),

@@ -3,6 +3,7 @@ package com.repdf.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -43,10 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -343,6 +350,10 @@ private fun RuleCard(
                     value = rule.startPage,
                     decrementEnabled = rule.startPage > 1,
                     incrementEnabled = rule.startPage < rule.endPage,
+                    totalPages = totalPages,
+                    onValueChange = { value ->
+                        onChange(rule.copy(startPage = value, endPage = maxOf(rule.endPage, value)))
+                    },
                     onDecrement = { onChange(rule.copy(startPage = rule.startPage - 1)) },
                     onIncrement = { onChange(rule.copy(startPage = rule.startPage + 1)) },
                     modifier = Modifier.weight(1f),
@@ -352,6 +363,10 @@ private fun RuleCard(
                     value = rule.endPage,
                     decrementEnabled = rule.endPage > rule.startPage,
                     incrementEnabled = rule.endPage < totalPages,
+                    totalPages = totalPages,
+                    onValueChange = { value ->
+                        onChange(rule.copy(endPage = value, startPage = minOf(rule.startPage, value)))
+                    },
                     onDecrement = { onChange(rule.copy(endPage = rule.endPage - 1)) },
                     onIncrement = { onChange(rule.copy(endPage = rule.endPage + 1)) },
                     modifier = Modifier.weight(1f),
@@ -470,6 +485,8 @@ private fun PageStepper(
     value: Int,
     decrementEnabled: Boolean,
     incrementEnabled: Boolean,
+    totalPages: Int,
+    onValueChange: (Int) -> Unit,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     modifier: Modifier = Modifier,
@@ -483,12 +500,10 @@ private fun PageStepper(
             contentPadding = PaddingValues(0.dp),
             modifier = Modifier.width(34.dp),
         ) { Text("-", fontSize = 20.sp) }
-        Text(
-            value.toString(),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(30.dp),
+        PageNumberField(
+            value = value,
+            totalPages = totalPages,
+            onValueChange = onValueChange,
         )
         TextButton(
             onClick = onIncrement,
@@ -497,6 +512,55 @@ private fun PageStepper(
             modifier = Modifier.width(34.dp),
         ) { Text("+", fontSize = 20.sp) }
     }
+}
+
+@Composable
+private fun PageNumberField(value: Int, totalPages: Int, onValueChange: (Int) -> Unit) {
+    var text by remember(value, totalPages) { mutableStateOf(value.toString()) }
+    var focused by remember { mutableStateOf(false) }
+    val parsed = text.toIntOrNull()
+    val valid = parsed != null && parsed in 1..totalPages
+    val shape = RoundedCornerShape(7.dp)
+    BasicTextField(
+        value = text,
+        onValueChange = { replacement ->
+            if (replacement.length <= 5 && replacement.all { it.isDigit() }) {
+                text = replacement
+                val number = replacement.toIntOrNull()
+                if (number != null && number in 1..totalPages) onValueChange(number)
+            }
+        },
+        modifier = Modifier
+            .width(52.dp)
+            .onFocusChanged { state ->
+                if (focused && !state.isFocused) text = value.toString()
+                focused = state.isFocused
+            },
+        singleLine = true,
+        textStyle = TextStyle(
+            color = Color(0xFF2B2721),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        ),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        decorationBox = { innerTextField ->
+            Box(
+                modifier = Modifier
+                    .background(Color(0xFFF3E9D8), shape)
+                    .border(
+                        1.dp,
+                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error else Color(0xFFB8A98F),
+                        shape,
+                    )
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                innerTextField()
+            }
+        },
+    )
 }
 
 @Composable

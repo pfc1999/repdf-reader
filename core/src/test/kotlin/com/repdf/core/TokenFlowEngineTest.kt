@@ -94,4 +94,44 @@ class TokenFlowEngineTest {
         assertEquals(60f, result.lines[0].startX, 0.01f)
         assertEquals(140f, result.lines[0].endX, 0.01f)
     }
+
+    @Test
+    fun `superscript reserves room above the first line instead of clipping`() {
+        val tokens = listOf(
+            FlowToken("x", 20f, heightPx = 18f, topOffsetPx = 0f),
+            FlowToken("2", 8f, heightPx = 8f, topOffsetPx = -6f, canBreakBefore = false),
+            FlowToken("AB", 35f, heightPx = 18f, topOffsetPx = 0f),
+        )
+        val result = TokenFlowEngine.layout(tokens, maxWidthPx = 100f, lineHeightPx = 30f)
+        assertEquals(36f, result.heightPx, 0.01f)
+        assertEquals(6f, result.placed[0].y, 0.01f)
+        assertEquals(0f, result.placed[1].y, 0.01f)
+        assertEquals(6f, result.placed[2].y, 0.01f)
+        assertEquals(36f, result.lines[0].heightPx, 0.01f)
+    }
+
+    @Test
+    fun `subscript and underline descent pushes following lines down`() {
+        val tokens = listOf(
+            FlowToken("A", 50f, heightPx = 18f, topOffsetPx = 0f),
+            FlowToken("2", 10f, heightPx = 10f, topOffsetPx = 26f, canBreakBefore = false),
+            FlowToken("tail", 60f, heightPx = 18f, topOffsetPx = 0f),
+        )
+        val result = TokenFlowEngine.layout(tokens, maxWidthPx = 100f, lineHeightPx = 30f)
+        assertEquals(2, result.lines.size)
+        // Subscript top 26 + height 10 = 36, i.e. six pixels below the normal slot.
+        assertEquals(36f, result.lines[0].heightPx, 0.01f)
+        assertEquals(36f, result.placed[2].y, 0.01f)
+        assertEquals(66f, result.heightPx, 0.01f)
+    }
+
+    @Test
+    fun `underline that extends crop below the body slot is not clipped on last line`() {
+        val tokens = listOf(FlowToken("underlined", 70f, heightPx = 35f, topOffsetPx = 0f))
+        val result = TokenFlowEngine.layout(tokens, maxWidthPx = 100f, lineHeightPx = 30f)
+        assertEquals(1, result.lines.size)
+        assertEquals(35f, result.heightPx, 0.01f)
+        assertEquals(35f, result.lines[0].heightPx, 0.01f)
+        assertEquals(0f, result.placed[0].y, 0.01f)
+    }
 }

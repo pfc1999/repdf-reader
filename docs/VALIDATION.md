@@ -23,7 +23,56 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23 第四轮）：首次处理第一页前必须经过预处理设置
+## 最新结果（2026-12-23 第五轮）：页码范围直接输入、扫描上下标/下划线完整保留
+
+环境：`repdf_api35` 可见模拟器，Android 15/API35；真机未连接。
+
+### 1. 起止页码直接键入
+
+- `PreprocessScreen.PageStepper` 的数字显示改为 `PageNumberField`（Compose BasicTextField）：数字键盘、最多5位、
+  合法范围1..totalPages；非法/超范围红框不提交，失焦恢复当前有效值；合法输入即时更新规则并触发防抖预览。
+  保留原 +/- 按钮。改起始时若新起始>旧结束，结束自动提高到新起始；改结束时若新结束<旧起始，起始自动降低到新结束。
+- 模拟器在首次打开的预处理设置页点“+添加页码范围”后uiautomator看到两个 `android.widget.EditText`（无标签文本）：
+  初值 `[1]`、`[2]`，截图 `build/feature-page-range-input.png`。键盘聚焦起始，清除后输入2，两字段变 `[2]`、`[2]`；
+  再把结束清空输入1，两字段自动变 `[1]`、`[1]`，截图 `build/feature-page-range-typed.png`。
+  此时仍停留在首次打开设置阶段，logcat无 `RepdfOcr/RepdfCache`，没有开始处理第一页。
+
+### 2. 扫描字母上标/下标/下划线
+
+- **问题来源**：`OnDeviceOcr.refineLine` 以像素列投影切字，但每个 `SourceElement` 的 y 范围一直是 MLKit OCR line box 的
+  top/bottom；line box 常在下划线/下沉前的边界截断，且长下划线在列投影中填满字母间空隙，会把相邻字母并成一个run。
+  UI `TokenFlowEngine` 又按固定行槽 y=`lineIndex*lineHeightPx+topOffsetPx` 绘制、Canvas高度=行数×lineHeightPx，
+  负topOffset的上升字形会从首行顶丢出、超出lineHeight的下沉部分会在末行被裁或盖住下一行。
+- **新增纯JVM `core/InkGeometry.kt`**：
+  - `columnInkCounts`: 基础列投影照旧，但行高64%以下的底部区域，如果某行有连续暗像素长度≥max(8, round(0.85×行高))，
+    视作下划线等横向装饰，仅不在水平分字的column逐列计数中累加该行；字形本身其他行仍计数，crop像素/垂直范围仍保留下划线。
+    合成测试：下划线贯穿两个分离字母列时，未过滤 gap列计数>0；过滤后gap=0而两列字形仍>0。
+  - `extendVerticalBounds`: 对每个OCR unit的实际x列范围，从原始line box上/下逐行向页面边界寻找该列范围内的暗像素。
+    允许最多 max(2, round(0.16×行高)) 的空白间隔（跨过字形与下划线/偏移字母间的细缝），上下最多延伸
+    max(3, round(0.38×行高))；连续空白超过tolerance即停止，不会一直拉到相邻正文行。只扩展line box外的墨迹，不收缩正常框。
+    `refineLine`生成SourceElement时用扩展后的top/bottom /scale作为bbox；normal token不变，扩展token会在`OcrToken.crop`
+    中保留 `crop.top<lineTop` 或 `crop.bottom>lineBottom`，CropLoader按新bbox重新裁切（InkMatte同样处理完整像素）。
+    合成测试：上行外raised字形top=5（lineTop10）被保留；下行外lowered bottom=36（lineBottom30）与下划线bottom=34均保留。
+- **`TokenFlowEngine` 垂直分配**：每行先算 `extraTop=max(0,-topOffsetPx)`、`extraBottom=max(0,topOffsetPx+heightPx-lineHeightPx)`；
+  行origin = 上一行origin + lineHeight + 上一行extraBottom + 本行extraTop；placed.y=origin+topOffset；
+  FlowLine.heightPx=lineHeight+extraTop+extraBottom；结果总高度=最后一行真实底。OcrFlowText的Canvas高度直接用layout.heightPx，
+  drawImage仍按crop自然宽高/偏移绘制。普通无偏移token的extra=0，既有换行、标点禁则、居中、缩进高度不变。
+- **纯JVM测试 45→50**：
+  - `InkGeometryTest` 2项（下划线列过滤；上标/下标/下划线扩展边界）；
+  - `TokenFlowEngineTest` +3项：首行负topOffset=-6的上标将行origin/正常token下移6，上标绘制y=0，总高36不裁；
+    下标top26+高10超行槽6像素，首行占36并把下一行推到y=36，总高66；末行下划线token高35>行槽30时总高35仍完整。
+  - 原TokenFlow8项、其他core35项全部通过；没有修改换行宽度算法。
+
+### 最终回归
+
+- `:core:test` **50 / 50** 通过；`:app:testDebugUnitTest` **2 / 2** 通过。
+- `:app:connectedDebugAndroidTest --offline` **9 / 9** 通过（`tests=9 failures=0 errors=0 skipped=0`，170.202秒）：
+  真实新扫描OCR/预处理、真实排版质量、缓存分块断点、旋转等全部回归通过。定向真实OCR测试 `PreprocessPipelineTest` 4项+
+  `PipelineSmokeTest.lowQualityScanPipeline` 通过，`pixel-split lines/fallback`仍正常（默认新扫描38/35 fallback0）。
+- 说明范围：本轮解决扫描OCR裁切图的上下标/下划线垂直截断；原生矢量字体run的baselineShift/文字装饰与真实PDF下划线专项
+  未包含。上标/下标通常与所属拉丁词共用同一crop，按原像素相对位置保留；若OCR单独切出，也通过topOffset保留上浮/下沉。
+
+## 2026-12-23 第四轮结果：首次处理第一页前必须经过预处理设置
 
 环境同上，API35 可见模拟器。真机未连接，未做真机复测。
 

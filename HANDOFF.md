@@ -109,6 +109,34 @@
 >   - 列表点“重新处理”进入带保存设置的预处理页且无OCR；取消后回首页，旧缓存列表仍1项，manifest/source完好，无pending新生成。
 > - 截图：`build/feature-preprocess-before-first-page.png`；文字/无日志证据见 `docs/VALIDATION.md`。最终测试结果见该文档第四轮。
 
+> **2026-12-23 第五轮（当前最终实现）：页码范围直接输入；扫描字母上下标/下划线不截断**
+> - `PreprocessScreen.PageStepper` 原中间静态 Text 改为 `PageNumberField`：BasicTextField，数字键盘，最多5位，
+>   宽52dp、描边浅底；非法/超总页数时红边且不提交，失焦恢复当前有效值。合法值即时 onValueChange：改起始若大于结束
+>   则把结束提高到起始，改结束若小于起始则把起始降到结束；总页数1..N约束不变，原 +/- 保留。
+>   实测设置页新增规则，EditText初值起始1/结束2；把起始清空键入2后两字段为2/2，再把结束键入1后两字段自动1/1，
+>   期间无OCR/缓存（仍在首次打开预处理阶段）。截图 `build/feature-page-range-input.png`、`build/feature-page-range-typed.png`。
+> - **OCR扫描字形（主要缺陷来源）**：原 `OnDeviceOcr.refineLine` 只按水平列分字，却给每个 token bbox 都用 OCR 行框的
+>   top/bottom；下划线长横线还会把相邻字母的列投影连在一起。新增纯JVM `core/InkGeometry.kt`：
+>   - `columnInkCounts` 保留原有列投影分字，但对行高64%以下的底部区域，某一行连续暗像素≥max(8,0.85×行高) 判为横向
+>     装饰线，仅从`columnInk`分字计数中排除该行；字形列本身仍计数，因此下划线文字能正确切成多个字母但下划线不会丢。
+>   - `extendVerticalBounds` 以每个 OCR unit/glyph 的 x列为准，从原始 OCR box top/bottom 向外逐像素查找暗墨，允许≤
+>     max(2,0.16×行高)空白间隙（让与字形略有分离的装饰下划线/上下标也能连到本token），上下各最多延伸
+>     max(3,0.38×行高)，遇到较长空白立即停，避免把相邻正文行拉进crop。仅扩展、不收紧正常行框，正常token尺寸行为保持。
+>   - `refineLine`在生成每个`SourceElement`时用扩展后的top/bottom换算pt坐标；源`SourceLine.bbox/baseline`仍是原OCR行，
+>     因此`crop.top < lineTop`或`crop.bottom > lineBottom`会自然传到`OcrToken`与`CropLoader`（按新bbox重新裁切和做InkMatte）。
+>   - 上标/下标可能仍与所属拉丁词合为一个token，但cut图包含其真实上浮/下沉位置与完整高度；若OCR单独成token也可通过偏移定位。
+> - **Flow布局**：`TokenFlowEngine.layout` 原按固定`lineIndex*lineHeightPx+topOffset`，负topOffset会在首行出Canvas、
+>   token高于行槽会在末行被裁或压下一行。现每行先计算`extraTop=max(0,-topOffsetPx)`和
+>   `extraBottom=max(0,topOffsetPx+heightPx-lineHeightPx)`；行origin累加上一行extraBottom和本行extraTop，
+>   每个placed y=origin+token.topOffsetPx，`FlowLine.heightPx`含额外占用，`FlowLayoutResult.heightPx`为最后一行实际底；
+>   Canvas高度随layout.heightPx增长。无偏移普通token的额外量0，既有换行/对齐/缩进结果与高度保持。
+> - 纯JVM新增/扩展5项测试（core45→50）：InkGeometry ①合成下划线贯穿两字，未过滤gap有墨，过滤后gap计数0且两字列仍>0；
+>   ②合成上标在线框上方、下标/下划线在线框下方，扩展边界分别保留top=5、bottom=36、bottom=34。TokenFlow新增
+>   ③首行负偏移上标高度6px不被裁剪，首行origin/normal token下移6；④下标底部超出6px将下一行推到36，总高66；
+>   ⑤末行下划线crop高35>行槽30时整体height35不裁。原TokenFlow8项全部通过。
+> - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
+>   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
+
 ## 1. 当前状态（一句话）
 
 已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试、离线样例验证

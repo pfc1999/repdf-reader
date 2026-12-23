@@ -1,5 +1,7 @@
 package com.repdf.core
 
+import kotlin.math.max
+
 /**
  * Pre-measured token as seen by the flow engine. Widths are in target pixels;
  * the Android layer derives them from crop aspect ratios and the target glyph
@@ -88,6 +90,10 @@ object TokenFlowEngine {
         val epsilon = 0.01f
         var start = 0
         var lineIndex = 0
+        // Origin of the next line's normal (zero-offset) token top. Raised
+        // tokens may consume extra space above it and lowered tokens/underlines
+        // may consume extra space below it.
+        var lineOrigin = 0f
 
         while (start < count) {
             var indent = (if (lineIndex == 0) firstLineIndentPx else restLineIndentPx).coerceAtLeast(0f)
@@ -136,6 +142,16 @@ object TokenFlowEngine {
                 TextAlignment.END -> (maxWidthPx - contentWidth).coerceAtLeast(0f)
                 else -> indent
             }
+            var extraTop = 0f
+            var extraBottom = 0f
+            for (position in start..end) {
+                val token = tokens[tokenIndices[position]]
+                extraTop = max(extraTop, -token.topOffsetPx)
+                extraBottom = max(extraBottom, token.topOffsetPx + token.heightPx - lineHeightPx)
+            }
+            extraTop = extraTop.coerceAtLeast(0f)
+            extraBottom = extraBottom.coerceAtLeast(0f)
+            val origin = lineOrigin + extraTop
 
             var cursor = firstX
             val lineTokenIndices = ArrayList<Int>(end - start + 1)
@@ -143,7 +159,7 @@ object TokenFlowEngine {
                 if (position > start) cursor += leadingSpaces[position]
                 val tokenIndex = tokenIndices[position]
                 val token = tokens[tokenIndex]
-                placed.add(PlacedToken(tokenIndex, cursor, lineIndex * lineHeightPx + token.topOffsetPx))
+                placed.add(PlacedToken(tokenIndex, cursor, origin + token.topOffsetPx))
                 lineTokenIndices.add(tokenIndex)
                 cursor += token.widthPx
             }
@@ -152,12 +168,13 @@ object TokenFlowEngine {
                     tokenIndices = lineTokenIndices,
                     startX = firstX,
                     endX = cursor,
-                    heightPx = lineHeightPx,
+                    heightPx = lineHeightPx + extraTop + extraBottom,
                 ),
             )
+            lineOrigin = origin + lineHeightPx + extraBottom
             lineIndex++
             start = end + 1
         }
-        return FlowLayoutResult(outLines, placed, lineIndex * lineHeightPx)
+        return FlowLayoutResult(outLines, placed, lineOrigin)
     }
 }
