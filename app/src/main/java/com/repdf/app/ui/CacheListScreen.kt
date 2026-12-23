@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.repdf.app.cache.CachedDocumentSummary
+import com.repdf.app.cache.CacheGenerationStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,7 +89,7 @@ fun CacheListScreen(
                 ) {
                     item {
                         Text(
-                            "处理完成的文档保存在设备本地。打开缓存会直接还原结果，不重新运行 OCR / 版面模型；也可以只重新处理或清除其中一个文件。",
+                            "处理结果按块保存在设备本地。完整缓存直接打开不重新识别；处理中断的缓存可先读已就绪页并自动续读剩余页。重新处理只影响当前文件。",
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                             color = Color(0xFF6B5A45),
@@ -137,8 +138,14 @@ private fun CacheEntryCard(
                     color = Color(0xFF2B2721),
                     modifier = Modifier.weight(1f),
                 )
+                val badge = when {
+                    busy -> "处理中…"
+                    entry.status == CacheGenerationStatus.PROCESSING -> "部分可读 ${entry.readyPages}/${entry.pageCount}"
+                    entry.pendingReprocess -> "重新处理待续 ${entry.pendingReadyPages}/${entry.pendingTotalPages}"
+                    else -> "已缓存"
+                }
                 Text(
-                    if (busy) "处理中…" else "已缓存",
+                    badge,
                     fontSize = 11.sp,
                     color = Color(0xFF6B4E2E),
                     modifier = Modifier.padding(start = 8.dp, top = 2.dp),
@@ -156,9 +163,30 @@ private fun CacheEntryCard(
                 color = Color(0xFF8A7C68),
                 modifier = Modifier.padding(top = 3.dp),
             )
+            if (entry.status == CacheGenerationStatus.PROCESSING) {
+                Text(
+                    "已落盘前 ${entry.readyPages} 页。打开后会先显示这些页面，再从第 ${entry.readyPages + 1} 页继续解析。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = Color(0xFF8A7C68),
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            } else if (entry.pendingReprocess) {
+                Text(
+                    "旧缓存仍可直接打开；新的重新处理已保存 ${entry.pendingReadyPages} / ${entry.pendingTotalPages} 页，点“继续处理”从断点继续。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = Color(0xFF8A7C68),
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onOpen, enabled = !anyBusy) { Text("打开缓存", fontSize = 13.sp) }
-                TextButton(onClick = onReprocess, enabled = !anyBusy) { Text("重新处理", fontSize = 13.sp) }
+                TextButton(onClick = onOpen, enabled = !anyBusy) {
+                    Text(if (entry.status == CacheGenerationStatus.PROCESSING) "继续读取" else "打开缓存", fontSize = 13.sp)
+                }
+                TextButton(onClick = onReprocess, enabled = !anyBusy) {
+                    Text(if (entry.pendingReprocess) "继续处理" else "重新处理", fontSize = 13.sp)
+                }
                 TextButton(
                     onClick = onClear,
                     enabled = !anyBusy,

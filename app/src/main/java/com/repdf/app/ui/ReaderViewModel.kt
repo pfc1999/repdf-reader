@@ -1,22 +1,35 @@
 package com.repdf.app.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.repdf.app.analysis.PageAnalysis
+import com.repdf.app.analysis.PreparedPage
 import com.repdf.app.analysis.ReaderSession
 import com.repdf.app.cache.CachedPageSource
 import com.repdf.app.cache.DocumentCache
+import com.repdf.app.cache.ProcessingTicket
+import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.app.pdf.PageMeta
 import com.repdf.app.render.CropLoader
+import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
 import com.repdf.core.PageContent
 import com.repdf.core.PagePreprocessSettings
+import com.repdf.core.ReflowBuilder
 import com.repdf.core.ReflowDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,14 +69,29 @@ data class ReaderUiState(
     val pageMetas: List<PageMeta> = emptyList(),
     val settings: ReaderSettings = ReaderSettings(),
     val debugPage: Int? = null,
+    /** True while more pages are being analyzed or the final cache chunk is still being written. */
+    val processing: Boolean = true,
 )
 
+private data class CacheWritePage(
+    val content: PageContent,
+    val meta: PageMeta,
+    val bitmap: Bitmap,
+)
+
+/**
+ * Progressive reader pipeline:
+ *   renderer/prefetch (MuPDF) -> analyzer (ML Kit + ONNX) -> cache writer (PNG/serialize/commit)
+ * The channels are bounded; analysis emits the readable prefix as it grows and
+ * the writer commits the first 2 / then 10-page chunks independently.
+ */
 class ReaderViewModel(
     application: Application,
     private val path: String,
     val documentTitle: String,
     private val cachedEntryId: String? = null,
     initialPreprocess: PagePreprocessSettings? = null,
+    private val reprocessEntryId: String? = null,
 ) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(
@@ -79,10 +107,62 @@ class ReaderViewModel(
         private set
 
     init {
-        if (cachedEntryId != null) loadFromCache(cachedEntryId) else load()
+        when {
+            cachedEntryId != null -> loadFromCache(cachedEntryId)
+            reprocessEntryId != null -> loadForReprocess(reprocessEntryId)
+            else -> load()
+        }
     }
 
-    /** Restore the saved analysis directly; no OCR or layout-model inference runs here. */
+    /** Fresh analysis. If the same preprocessing was interrupted, its committed prefix is resumed. */
+    fun load() {
+        loadJob?.cancel()
+        closeSession()
+        val currentSettings = _state.value.settings
+        _state.value = ReaderUiState(settings = currentSettings)
+        loadJob = viewModelScope.launch {
+            val newSession = ReaderSession(getApplication())
+            session = newSession
+            try {
+                val total = newSession.initialize(path, currentSettings.preprocess)
+                _state.update { it.copy(totalPages = total, stage = "准备本地缓存") }
+                val ticket = withContext(Dispatchers.IO) {
+                    DocumentCache.beginFresh(
+                        getApplication(), path, documentTitle, currentSettings.preprocess, total,
+                    )
+                }
+                val resumed = if (ticket.completedPages > 0) {
+                    withContext(Dispatchers.IO) {
+                        DocumentCache.readGenerationPages(getApplication(), ticket.manifestId, ticket.generationId)
+                    }
+                } else {
+                    null
+                }
+                if (ticket.completedPages > 0 && (resumed == null || resumed.completedPages != ticket.completedPages)) {
+                    _state.update { it.copy(loading = false, processing = false, error = "缓存断点不完整，请重试重新处理") }
+                    return@launch
+                }
+                val source = newSession.currentPageSource ?: error("页面渲染器初始化失败")
+                val pages = ArrayList<PageContent>().apply { resumed?.let { addAll(it.pageContents) } }
+                val metas = ArrayList<PageMeta>().apply { resumed?.let { addAll(it.pageMetas) } }
+                val loader = withContext(Dispatchers.Default) { CropLoader(source, metas) }
+                cropLoader = loader
+                if (resumed != null && resumed.pageContents.isNotEmpty()) {
+                    publishPrefix(
+                        pages.toList(), metas.toList(), total,
+                        processing = true, stage = "从断点恢复 ${pages.size} 页，继续解析",
+                    )
+                }
+                runPipeline(newSession, ticket, pages, metas, loader)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                fail(t)
+            }
+        }
+    }
+
+    /** Restore cached committed pages immediately; a partial primary continues in the background. */
     private fun loadFromCache(entryId: String) {
         loadJob?.cancel()
         closeSession()
@@ -92,90 +172,249 @@ class ReaderViewModel(
             try {
                 val cached = withContext(Dispatchers.IO) { DocumentCache.load(getApplication(), entryId) }
                 if (cached == null) {
-                    _state.update { it.copy(loading = false, error = "缓存不存在或已失效，请返回后重新处理") }
+                    _state.update { it.copy(loading = false, processing = false, error = "缓存不存在或已失效，请返回后重新处理") }
                     return@launch
                 }
                 cachedSource = cached.source
-                val loader = withContext(Dispatchers.Default) { CropLoader(cached.source, cached.pageMetas) }
-                cropLoader = loader
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        document = cached.document,
-                        layout = cached.layout,
-                        pageContents = cached.pageContents,
-                        pageMetas = cached.pageMetas,
-                        donePages = cached.pageMetas.size,
-                        totalPages = cached.pageMetas.size,
-                        settings = currentSettings.copy(preprocess = cached.preprocess),
-                        error = null,
-                    )
-                }
+                val initialLoader = withContext(Dispatchers.Default) { CropLoader(cached.source, cached.pageMetas) }
+                cropLoader = initialLoader
+                _state.value = ReaderUiState(
+                    loading = cached.pageMetas.isEmpty(),
+                    donePages = cached.pageMetas.size,
+                    totalPages = cached.totalPages,
+                    stage = if (cached.isComplete) "" else "从缓存恢复已就绪页面，继续解析",
+                    document = cached.document.takeIf { cached.pageMetas.isNotEmpty() },
+                    layout = cached.layout.takeIf { cached.pageMetas.isNotEmpty() },
+                    pageContents = cached.pageContents,
+                    pageMetas = cached.pageMetas,
+                    settings = currentSettings.copy(preprocess = cached.preprocess),
+                    processing = !cached.isComplete,
+                    error = null,
+                )
+                if (cached.isComplete) return@launch
+
+                val ticket = withContext(Dispatchers.IO) {
+                    DocumentCache.ticketForGeneration(getApplication(), entryId, cached.generationId)
+                } ?: error("缓存断点信息不存在")
+                val newSession = ReaderSession(getApplication())
+                session = newSession
+                val total = newSession.initialize(path, cached.preprocess)
+                if (total != cached.totalPages) error("缓存页数与源文件不一致")
+                val liveSource = newSession.currentPageSource ?: error("页面渲染器初始化失败")
+                val liveLoader = withContext(Dispatchers.Default) { CropLoader(liveSource, cached.pageMetas) }
+                cropLoader = liveLoader
+                // Existing pages are already represented by cached metadata; now use the live source
+                // for newly analyzed pages and on-demand rendering of the restored prefix.
+                cachedSource = null
+                cached.source.close()
+                val pages = ArrayList(cached.pageContents)
+                val metas = ArrayList(cached.pageMetas)
+                runPipeline(newSession, ticket, pages, metas, liveLoader)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                _state.update { it.copy(loading = false, error = t.message ?: t.javaClass.simpleName) }
+                fail(t)
             }
         }
     }
 
-    fun load() {
+    /** Explicit single-file reprocess from the cache list; resumes a pending generation if present. */
+    private fun loadForReprocess(entryId: String) {
         loadJob?.cancel()
         closeSession()
         val currentSettings = _state.value.settings
-        _state.update {
-            ReaderUiState(settings = currentSettings)
-        }
+        _state.value = ReaderUiState(settings = currentSettings)
         loadJob = viewModelScope.launch {
             val newSession = ReaderSession(getApplication())
             session = newSession
             try {
-                val result = newSession.analyze(path, currentSettings.preprocess) { done, total, stage ->
-                    _state.update { it.copy(donePages = done, totalPages = total, stage = stage) }
-                }
-                val source = newSession.currentPageSource
-                if (source == null) {
-                    _state.update { it.copy(loading = false, error = "页面渲染器初始化失败") }
-                    return@launch
-                }
-                val loader = withContext(Dispatchers.Default) {
-                    CropLoader(source, result.pageMetas)
-                }
-                _state.update { it.copy(stage = "写入本地缓存") }
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    try {
-                        DocumentCache.save(
-                            context = getApplication(),
-                            sourcePath = path,
-                            title = documentTitle,
-                            preprocess = currentSettings.preprocess,
-                            result = result,
-                            source = source,
-                        )
-                    } catch (_: Throwable) {
-                        // A cache failure must never make a readable document unusable.
-                    }
-                }
-                cropLoader = loader
+                val ticket = withContext(Dispatchers.IO) { DocumentCache.beginReprocess(getApplication(), entryId) }
+                    ?: error("缓存条目不存在")
+                val total = ticket.totalPages
                 _state.update {
                     it.copy(
-                        loading = false,
-                        document = result.document,
-                        layout = result.layout,
-                        pageContents = result.pageContents,
-                        pageMetas = result.pageMetas,
-                        donePages = result.pageMetas.size,
-                        totalPages = result.pageMetas.size,
-                        error = null,
+                        totalPages = total,
+                        settings = it.settings.copy(preprocess = ticket.preprocessing),
+                        stage = "准备重新处理",
+                        processing = true,
                     )
                 }
+                val resumed = if (ticket.completedPages > 0) {
+                    withContext(Dispatchers.IO) {
+                        DocumentCache.readGenerationPages(getApplication(), ticket.manifestId, ticket.generationId)
+                    }
+                } else {
+                    null
+                }
+                if (ticket.completedPages > 0 && (resumed == null || resumed.completedPages != ticket.completedPages)) {
+                    error("缓存断点不完整，请重试")
+                }
+                val actualTotal = newSession.initialize(path, ticket.preprocessing)
+                if (actualTotal != total) error("缓存页数与源文件不一致")
+                val source = newSession.currentPageSource ?: error("页面渲染器初始化失败")
+                val pages = ArrayList<PageContent>().apply { resumed?.let { addAll(it.pageContents) } }
+                val metas = ArrayList<PageMeta>().apply { resumed?.let { addAll(it.pageMetas) } }
+                val loader = withContext(Dispatchers.Default) { CropLoader(source, metas) }
+                cropLoader = loader
+                if (pages.isNotEmpty()) {
+                    publishPrefix(
+                        pages.toList(), metas.toList(), total,
+                        processing = true, stage = "从缓存恢复重新处理进度，继续解析",
+                    )
+                }
+                runPipeline(newSession, ticket, pages, metas, loader)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                _state.update {
-                    it.copy(loading = false, error = t.message ?: t.javaClass.simpleName)
+                fail(t)
+            }
+        }
+    }
+
+    private suspend fun publishPrefix(
+        pages: List<PageContent>,
+        metas: List<PageMeta>,
+        total: Int,
+        processing: Boolean,
+        stage: String,
+    ) {
+        val (layout, document) = withContext(Dispatchers.Default) {
+            val analyzed = DocumentAnalyzer.analyze(pages)
+            analyzed to ReflowBuilder.build(analyzed)
+        }
+        cropLoader?.updateMetas(metas)
+        _state.update {
+            it.copy(
+                loading = false,
+                processing = processing,
+                stage = stage,
+                error = null,
+                document = document,
+                layout = layout,
+                pageContents = ArrayList(pages),
+                pageMetas = ArrayList(metas),
+                donePages = metas.size,
+                totalPages = total,
+            )
+        }
+        Log.d("RepdfProgress", "published ${metas.size}/$total processing=$processing stage=$stage")
+    }
+
+    /**
+     * Run the bounded three-stage pipeline for pages [ProcessingTicket.completedPages]..total.
+     * Buffers: one prefetched rendered page, two analyzed pages waiting for the writer.
+     */
+    private suspend fun runPipeline(
+        newSession: ReaderSession,
+        ticket: ProcessingTicket,
+        pages: ArrayList<PageContent>,
+        metas: ArrayList<PageMeta>,
+        loader: CropLoader,
+    ) {
+        val total = ticket.totalPages
+        val startPage = ticket.completedPages
+        var lastPublished = metas.size
+        var cacheHealthy = true
+        try {
+            coroutineScope {
+                val writeChannel = Channel<CacheWritePage>(capacity = 2)
+                val writer = DocumentCache.CacheChunkWriter(getApplication(), ticket)
+                val writerJob = launch(Dispatchers.IO) {
+                    try {
+                        for (item in writeChannel) {
+                            if (cacheHealthy) {
+                                val ok = writer.appendPage(item.content, item.meta, item.bitmap)
+                                if (!ok) cacheHealthy = false
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (t: Throwable) {
+                        cacheHealthy = false
+                        Log.w("RepdfCache", "cache writer failed; reading continues", t)
+                    } finally {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            try {
+                                writer.flushPartial()
+                            } catch (t: Throwable) {
+                                Log.w("RepdfCache", "cache flush failed", t)
+                            }
+                        }
+                    }
+                }
+                val prefetch = Channel<PreparedPage>(capacity = 1)
+                val rendererJob = launch(Dispatchers.IO) {
+                    try {
+                        for (index in startPage until total) {
+                            ensureActive()
+                            val prepared = newSession.preparePage(index)
+                            prefetch.send(prepared)
+                        }
+                    } finally {
+                        prefetch.close()
+                    }
+                }
+                try {
+                    for (prepared in prefetch) {
+                        currentCoroutineContext().ensureActive()
+                        _state.update {
+                            it.copy(
+                                totalPages = total,
+                                stage = "OCR / 版面分析：第 ${prepared.pageIndex + 1} / $total 页",
+                            )
+                        }
+                        val analyzed: PageAnalysis = newSession.analyzePrepared(prepared)
+                        pages.add(analyzed.content)
+                        metas.add(analyzed.meta)
+                        val ready = metas.size
+                        loader.updateMetas(metas)
+                        _state.update {
+                            it.copy(
+                                donePages = ready,
+                                totalPages = total,
+                                stage = "已解析第 $ready / $total 页，继续处理后续页面",
+                            )
+                        }
+                        val shouldPublish = lastPublished == 0 || ready - lastPublished >= 2 || ready == total
+                        if (shouldPublish) {
+                            publishPrefix(
+                                pages.toList(), metas.toList(), total,
+                                processing = true,
+                                stage = if (ready < total) "后台继续解析 $ready / $total 页" else "正在写入本地缓存",
+                            )
+                            lastPublished = ready
+                        }
+                        writeChannel.send(CacheWritePage(analyzed.content, analyzed.meta, prepared.bitmap))
+                    }
+                    rendererJob.join()
+                } finally {
+                    prefetch.cancel()
+                    rendererJob.cancel()
+                    writeChannel.close()
+                    withContext(NonCancellable) { writerJob.join() }
                 }
             }
+            newSession.closeAnalysisEngines()
+            currentCoroutineContext().ensureActive()
+            if (lastPublished != total && metas.size == total) {
+                publishPrefix(
+                    pages.toList(), metas.toList(), total,
+                    processing = true, stage = "正在写入本地缓存",
+                )
+            }
+            _state.update {
+                it.copy(
+                    loading = false,
+                    processing = false,
+                    stage = "",
+                    donePages = total,
+                    totalPages = total,
+                    error = null,
+                )
+            }
+            Log.d("RepdfProgress", "reader ready pages=$total cacheHealthy=$cacheHealthy")
+        } finally {
+            newSession.closeAnalysisEngines()
         }
     }
 
@@ -217,6 +456,13 @@ class ReaderViewModel(
 
     fun closeDebug() {
         _state.update { it.copy(debugPage = null) }
+    }
+
+    private fun fail(t: Throwable) {
+        Log.w("RepdfReader", "reader pipeline failed: ${t.message}", t)
+        _state.update {
+            it.copy(loading = false, processing = false, error = t.message ?: t.javaClass.simpleName)
+        }
     }
 
     private fun closeSession() {

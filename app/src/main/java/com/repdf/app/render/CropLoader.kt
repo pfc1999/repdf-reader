@@ -30,12 +30,18 @@ class CropLoader(
     private val source: PageBitmapSource,
     private val metas: List<PageMeta>,
 ) {
-    private val metaByPage = metas.associateBy { it.pageIndex }
+    @Volatile
+    private var metaByPage = metas.associateBy { it.pageIndex }
     private val tokenCache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
     }
 
     fun meta(pageIndex: Int): PageMeta? = metaByPage[pageIndex]
+
+    /** Progressive publication adds page metadata while the same loader keeps its token cache. */
+    fun updateMetas(metas: List<PageMeta>) {
+        metaByPage = metas.associateBy { it.pageIndex }
+    }
 
     private fun effectiveScale(scale: Float): Float = (scale * 4f).roundToInt().coerceAtLeast(1) / 4f
 

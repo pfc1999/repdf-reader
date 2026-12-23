@@ -99,15 +99,16 @@ fun ReaderRoute(
     title: String,
     onBack: () -> Unit,
     cachedEntryId: String? = null,
+    reprocessEntryId: String? = null,
     initialPreprocess: PagePreprocessSettings? = null,
     sessionKey: String? = null,
 ) {
     val application = LocalContext.current.applicationContext as Application
     val viewModel: ReaderViewModel = viewModel(
-        key = sessionKey ?: "$path|${cachedEntryId.orEmpty()}|${initialPreprocess?.hashCode() ?: 0}",
+        key = sessionKey ?: "$path|${cachedEntryId.orEmpty()}|${reprocessEntryId.orEmpty()}|${initialPreprocess?.hashCode() ?: 0}",
         factory = viewModelFactory {
             initializer {
-                ReaderViewModel(application, path, title, cachedEntryId, initialPreprocess)
+                ReaderViewModel(application, path, title, cachedEntryId, initialPreprocess, reprocessEntryId)
             }
         },
     )
@@ -154,7 +155,7 @@ private fun ReaderScreen(
     if (showPreprocess) {
         PreprocessScreen(
             initialSettings = state.settings.preprocess,
-            pageCount = state.pageMetas.size,
+            pageCount = state.totalPages.coerceAtLeast(state.pageMetas.size),
             onCancel = { showPreprocess = false },
             onApply = { settings ->
                 showPreprocess = false
@@ -226,6 +227,7 @@ private fun ReaderScreen(
     if (showSettings) {
         SettingsDialog(
             settings = state.settings,
+            preprocessEnabled = !state.processing,
             onUpdate = onUpdateSettings,
             onOpenPreprocess = {
                 showSettings = false
@@ -355,7 +357,11 @@ private fun ReflowReader(
             }
             item(key = "repdf-footer") {
                 Text(
-                    text = "— 全文完 —",
+                    text = if (state.processing) {
+                        "— 已显示前 ${state.donePages.coerceAtMost(totalPages)} / $totalPages 页，后续页面继续解析中 —"
+                    } else {
+                        "— 全文完 —"
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 26.dp),
@@ -373,12 +379,20 @@ private fun ReflowReader(
                 .padding(horizontal = 18.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "第 $currentPage / $totalPages 页",
-                color = foreground,
-                fontSize = 13.sp,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "第 $currentPage / $totalPages 页",
+                    color = foreground,
+                    fontSize = 13.sp,
+                )
+                if (state.processing) {
+                    Text(
+                        "已就绪 ${state.donePages.coerceAtMost(totalPages)} / $totalPages 页 · 后台继续解析",
+                        color = foreground.copy(alpha = 0.68f),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
             TextButton(onClick = { showJump = true }) {
                 Text("跳转页码", color = foreground, fontSize = 13.sp)
             }
@@ -386,8 +400,9 @@ private fun ReflowReader(
     }
     if (showJump) {
         PageJumpDialog(
-            totalPages = totalPages,
-            initialPage = currentPage,
+                totalPages = totalPages,
+                initialPage = currentPage,
+                readyPages = state.donePages.coerceAtMost(totalPages),
             onDismiss = { showJump = false },
             onJump = ::jumpToPage,
         )
@@ -682,6 +697,7 @@ private fun buildFlowTokens(
 @Composable
 private fun SettingsDialog(
     settings: ReaderSettings,
+    preprocessEnabled: Boolean,
     onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onOpenPreprocess: () -> Unit,
     onDismiss: () -> Unit,
@@ -696,9 +712,14 @@ private fun SettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenPreprocess,
+                    enabled = preprocessEnabled,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("页面预处理：裁切 / 二值化 / 污点清理", fontSize = 13.sp)
+                    Text(
+                        if (preprocessEnabled) "页面预处理：裁切 / 旋转 / 二值化 / 污点清理"
+                        else "页面预处理（等待当前文档解析完成）",
+                        fontSize = 13.sp,
+                    )
                 }
                 Text("字号 ${settings.fontSizeSp.roundToInt()} sp", fontSize = 14.sp)
                 Slider(

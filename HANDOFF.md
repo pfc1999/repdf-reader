@@ -26,7 +26,7 @@
 > - 真机 realme API31 上一版本已完成两项冒烟及单独重测的第三项；`06b4067` 的触摸/拆分字形 DP 对齐修复只完成了
 >   单测、真机定向诊断和模拟器全套回归，**尚未在真机完成修复后的最终复测**。
 
-> **2026-12-23 第二轮追加（同一模拟器，最终结果）**
+> **2026-12-23 第二轮追加（同一模拟器）**
 > - 预处理预览顶部新增“跳转”：复用页码输入对话框校验 1..总页数，跳到指定预览页（实测第1页输入2→第2/2页）。
 > - 每条范围规则新增旋转校正：关闭/自动/手动。自动为暗墨行水平投影粗搜±45°（1°步进）再±0.25°/0.05°细化，
 >   用 Otsu 阈值选墨点；0.12°以下或相对0°得分提升不足1%视为0。手动滑块 -45°..+45°、整数度，正=顺时针。
@@ -49,6 +49,47 @@
 >   RepdfOcr（仅有旧日志之前的记录）→调试图层正常→重新处理约11秒且列表时间更新仍仅1条→清除缓存后列表空、目录无条目。
 >   预览跳转、手动+9°实时预览、自动预览/日志、缓存列表布局均已截图，见 `docs/VALIDATION.md`。
 > - 提交历史：第一轮 `2b841d3`；本轮提交见 `git log` 最新。真机仍未连接，本轮新功能及全部8项自动设备测试仅模拟器 API35。
+
+> **2026-12-23 第三轮（当前最终实现）：分块缓存 + 渐进发布 + 断点续读 + 三阶段流水线**
+> - `DocumentCache` 缓存格式升级 v2，旧 v1 目录列表忽略。目录为 `filesDir/repdf_cache/<源SHA256>/source.pdf`、
+>   `manifest.bin`（Java序列化、临时文件 fsync 后原子替换）、`generations/<gen>/chunks/chunk_ssssss_eeeeee/`
+>   （`payload.bin`=每页 `PageContent`+`PageMeta`，以及该页生效位图 `page_NNNN.png`）。最终 `ReflowDocument`/`DocumentLayout`
+>   在打开/发布时由已提交页面轻量重算；生成缓存不再等整本 `SessionResult`，也不保存整本最终模型为唯一数据源。
+> - `DocumentCache.CacheChunkWriter`：分析到一页立即收进 writer，PNG 马上编码写入隐藏暂存 chunk；首块 **2页**，之后
+>   第2页起每 **10页**一块（最后余数也算一块）。每块 payload/PNG写完才 rename 成正式 chunk，再原子更新 manifest；
+>   manifest 记录 generation 状态 PROCESSING/COMPLETE、completedPages、chunk范围/字节、预处理设置、处理标签。
+>   优雅取消的 writer finally 会把已收到但尚未满块的暂存页 flush 成 PROCESSING 的部分块；进程被杀最多丢未落盘的当前暂存页。
+> - Generation/断点：primary PROCESSING 可打开/恢复；`DocumentCache.load` 只读清单 chunk、反序列化页面、重算重排，不跑 OCR/模型。
+>   重新处理时旧 primary COMPLETE 保留，新 generation 放 pending；pending 完成才提升为 primary 并删除旧 gen。
+>   pending 也可中断续读；`beginFresh` 相同预处理/页数且已 PROCESSING 时返回原 generation+completedPages；`beginReprocess`
+>   优先恢复 pending。缓存列表显示“部分可读 N/M”“重新处理待续 N/M”，文案/按钮改成继续读取/继续处理。清缓存仍只删当前id。
+> - `ReaderSession` 拆成 `initialize` / `preparePage`（只碰 MuPDF：extract+scale+render/预处理） /
+>   `analyzePrepared`（只用准备好的 bitmap+extracted：OCR/版面）；旧 `analyze` 用同一路径顺序兼容测试。
+> - `ReaderViewModel.runPipeline`：`coroutineScope` 内 renderer 预取协程 →`Channel<PreparedPage>(1)`→ 串行 analyzer →
+>   发布 →`Channel<CacheWritePage>(2)`→ IO writer 协程。渲染下一页与当前页 OCR/版面同时进行，PNG/序列化/落盘又与下一页分析
+>   重叠；写入队列满则回压分析，预取最多多持1张位图，避免无界内存。MLKit/ONNX 仍单页串行，不做多OCR实例并发。
+> - 渐进：每页分析后更新 done；第一次即发布，此后新增≥2页或到末尾发布前缀 `DocumentAnalyzer+ReflowBuilder`（在 Default）。
+>   首块2页、之后10页同时是缓存粒度；发布粒度约2页以便更早看到新页。阅读页 loading只到第一页可读；底栏显示
+>   “已就绪 N / M 页 · 后台继续解析”，页脚未完成显示“已显示前N/M页，后续继续解析中”，完成后才“全文完”。
+>   `CropLoader.updateMetas` 支持同一 token LRU 上追加页元数据；前缀文档替换时 LazyColumn listState保留。
+>   PageJumpDialog 新增 readyPages：处理中仅允许跳到已就绪页，输入后续页给“仍在解析”提示；`Aa设置→页面预处理`在
+>   processing 时按钮禁用并注明等待完成，避免未就绪页元数据无法预览。缓存恢复的 partial 先显示已有页，再初始化引擎继续。
+> - 模拟器手工验证（API35，可见）：
+>   - 新扫描2页：OCR页0在约8秒完成并立刻进入阅读页（底栏“已就绪1/2·后台继续解析”），约2秒后逐字裁切图已实显；
+>     页1随后完成，底栏一度显示正在写缓存，最终全文完。日志：`published1/2`→约5.7秒后`published2/2`→约1.55秒后
+>     `committed 0..2 ... COMPLETE/2`→`reader ready`。截图 `build/feature-progressive-partial-content.png`。
+>   - 带表格公式19页：等 `committed 0..2 ... PROCESSING/2` 后立刻 `am force-stop`，重启首页显示缓存1项；列表
+>     “部分可读2/19”“已落盘前2页…从第3页继续”，磁盘只有正式 chunk0..2，无临时目录。点“继续读取”4秒后已有前2页正文可读，
+>     日志首个后续 OCR 是 `page 3`（没有重跑0/1/2），prefix发布4/19,6/19…，之后 `committed 2..12`，继续到
+>     `published19/19`→`committed12..19 COMPLETE/19`→ready；总续跑约64秒（含命令轮询开销）。截图
+>     `build/feature-cache-partial-resumable.png`、`build/feature-progressive-resumed-partial.png`。
+> - 最终自动测试：`:core:test` **45**、`:app:testDebugUnitTest` **2**；`:app:connectedDebugAndroidTest --offline`
+>   **9/9**通过（149.654秒），新增/重写 `DocumentCacheTest` 2项：①真实扫描带裁切+二值化走增量writer、关闭live session后
+>   从v2反序列化全等、缓存页/裁切/原始页预览、清除；②25页合成页不跑OCR，验证首块2、后续10、flush部分块、断点续写、
+>   精确chunk names/ranges、pending reprocess期间旧完整缓存可读、恢复pending、完成后旧gen删除。原7项全部回归通过。
+> - 已知边界：GPU/多OCR实例并行尚未做（用户要求先做前两条）；重复页跨页合并/provisional前缀仍可能在发布边界微调；
+>   逐字裁切图片在发布后异步加载，短时灰色占位；force-stop无法执行finally，暂存未满块会丢（已提交块安全）；
+>   缓存列表是进入屏幕时快照，后台完成时不在列表页不会自动刷新推送（重新进入列表/返回首页会刷新）。
 
 ## 1. 当前状态（一句话）
 

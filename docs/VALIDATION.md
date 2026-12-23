@@ -23,7 +23,83 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23 第二轮）：预览跳转、旋转校正、本地处理缓存
+## 最新结果（2026-12-23 第三轮）：分块缓存、渐进发布、断点续读、三阶段流水线
+
+环境：`repdf_api35` 可见窗口模拟器（Android 15 / API 35）。以下为当前最终实现；真机仍未连接，未做真机复测。
+
+### 实现结构
+
+- **缓存 v2**：`DocumentCache` 改为 generation + chunk，旧 v1 `pages/analysis.bin/meta.json` 不列出。目录：
+  `filesDir/repdf_cache/<sha256(source)>/source.pdf`、`manifest.bin`、
+  `generations/<gen>/chunks/chunk_<start6>_<end6>/{payload.bin,page_NNNN.png}`。
+  `payload.bin` 保存该块每页的 `PageContent` 和 `PageMeta`（及格式版本），生效位图 PNG 同块。
+  `CacheManifest` 保存 primary/pending 两个 `CacheGenerationInfo`，含预处理、状态、completedPages、chunks、bytes、时间。
+- **提交协议**：writer 收到一页就在 `chunks/.tmp-UUID` 中编码 PNG，累计到边界后补写 payload，`FileDescriptor.sync`
+  文件后把临时目录 rename 为正式 chunk，再在互斥区读 manifest→生产新 immutable manifest→临时文件写入+fsync→
+  NIO `ATOMIC_MOVE, REPLACE_EXISTING` 替换 manifest。暂存或未入 manifest 的 chunk 永不参与 restore。
+  首块 2 页；之后边界满足 `completed == 2 + k*10`，最后 `total` 提前收块；实测chunk names见测试。
+  优雅取消的 writer `finally` 在 `NonCancellable+IO` 中 `flushPartial()`，未满块可落为 PROCESSING 断点。
+- **断点模型**：primary 为唯一直接打开来源；primary PROCESSING 或 pending PROCESSING 可续。
+  正常新处理若已有同预处理/页数 PROCESSING，就返回同 generation/completedPages；不同预处理重启并替换 partial primary。
+  重新处理已有 COMPLETE primary 时创建 pending，旧版仍可正常打开；pending 每个块可续；完成最后一块时 manifest 原子
+  将 pending 提升 primary/清空 pending，之后删除旧 generation（最后块提交前旧目录都保留）。清除只按安全 id 删条目。
+- **读取**：`readGenerationPages` 只读 manifest 引用的 chunks，验证 payload版本/每页index/总 completedPages；
+  `DocumentCache.load` 在 Default 上用页面级内容重算 `DocumentAnalyzer`+`ReflowBuilder`，不是持久化整本最终对象。
+  完整缓存不启动 OCR/布局引擎；`CachedPageSource` 按 manifest 的每页 PNG 文件映射懒解码（64MB LRU），裁剪/调试图层同样可用；
+  新预处理预览按需打开持久 source.pdf 的原始页。
+- **三阶段并行**：`ReaderSession.initialize/preparePage/analyzePrepared` 将 MuPDF extract/render（含预处理）
+  与 MLKit/ONNX 解耦；旧 `analyze` 仍顺序调用同一套阶段 API。`ReaderViewModel.runPipeline`：
+  renderer（IO协程，预取下一页）→ `Channel<PreparedPage>(capacity=1)` → 单路 analyzer（每页OCR后layout）
+  → 发布前缀 → `Channel<CacheWritePage>(capacity=2)` → writer（IO协程 PNG编码/序列化/落盘）。
+  writer/渲染器可与下一轮 analyst 重叠，队列有界提供回压；不并行多个 OCR/ONNX 调用。`NONCANCELLABLE` finally
+  在取消时冲刷并等待writer结束。
+- **渐进发布**：ViewModel 在每页分析后更新 donePages/阶段；首张分析完立即发布，此后新增≥2页或末页发布
+  `DocumentAnalyzer.analyze(prefix)+ReflowBuilder.build` 的前缀；发布与缓存块边界独立。第一张可读后 loading=false，
+  state.processing=true 仍继续；底栏“已就绪 N/M 页 · 后台继续解析”，列表尾占位说明，最后才“全文完”。
+  `CropLoader.updateMetas` 在同一实例/同一 token缓存上增加页元数据。Partial cache打开先发布已有页，再启动live session
+  从 completedPages 继续。阅读器跳转在processing时只允许已就绪页；设置中预处理入口禁用直到完成。
+
+### 手工运行证据（模拟器）
+
+1. **首次打开先显示一部分**：清数据后打开“低质扫描件”（2页）。日志：
+   `RepdfOcr: page 0: ...lines=38` → `RepdfProgress: published 1/2 processing=true`（底栏已就绪1/2、后台继续解析）→
+   约5.7s后 page1 OCR → `published 2/2 ...正在写入本地缓存` → `committed 0..2 ... COMPLETE/2` → `reader ready pages=2`。
+   在“已就绪1/2”阶段截图为 `build/feature-progressive-partial-content.png`：正文图已显示，底部明确显示
+   “已就绪 1 / 2 页 · 后台继续解析”，不是整本完成页。发布后约0.5秒的早期截图 `build/feature-progressive-partial-reading.png`
+   显示逐字裁切图仍在异步加载（浅灰占位）；约2.2秒的截图已实显。进入阅读页的时刻早于整本OCR完成。
+2. **进程中断 + 缓存列表**：打开19页“带表格公式”，等日志首次 `committed 0..2 ... PROCESSING/2`（约17秒）后立刻
+   `adb shell am force-stop com.repdf.app`。`run-as find files/repdf_cache` 只见source、manifest和一个正式chunk0..2（两PNG+payload），
+   没有暂存目录。重启后首页“缓存列表（1）”；打开列表截图 `build/feature-cache-partial-resumable.png`：
+   “带表格公式”“部分可读 2/19”“已落盘前2页…从第3页继续解析”，按钮“继续读取 / 重新处理 / 清除缓存”。
+3. **断点续读**：点“继续读取”。4秒后截图 `build/feature-progressive-resumed-partial.png`：前两页正文可读，底栏
+   “已就绪 2 / 19 页 · 后台继续解析”。logcat 中后续OCR首个是 `page 3`，随后 page4…page18（未重做page0/1/2），
+   `published 4/19,6/19,...,12/19`；在page12处 `committed 2..12 ... PROCESSING/12`；之后继续到 `published 19/19`，
+   `committed12..19 ... COMPLETE/19`，`reader ready pages=19`。续跑总耗时约64s（含每2秒adb轮询开销）。
+4. **测试**最终：`:core:test` **45/45**、`:app:testDebugUnitTest` **2/2**；
+   `:app:connectedDebugAndroidTest --offline` **9/9**，`tests=9 failures=0 errors=0 skipped=0`，149.654秒。
+   `DocumentCacheTest` 2项：真实扫描（裁切3%左/5%上+二值化200）走真实 source位图+增量writer→finish→关闭live session→
+   load deserialize并比对items/blocks/layout/pageContents/pageMetas/preprocess/缓存页/裁切/原始页预览→remove清磁盘；
+   25页合成writer测试边界/续写/pending reprocess（见下）。
+
+#### 25页 writer 状态转换（无OCR，纯增量）
+
+| 操作 | manifest/可见前缀 |
+|---|---|
+| beginFresh，append页0、1（生成器内部从0计） | 自动提交 `chunk_000000_000002`，PROCESSING/2 |
+| append页2后暂存，再 `flushPartial()` | 提交 `chunk_000002_000003`，PROCESSING/3（隐藏暂存变正式断点） |
+| beginFresh 同预处理再次调用 | 返回同 generation/completedPages=3 |
+| 新writer append页3..11 | 到页12提交 `chunk_000003_000012`（9页，因为从部分chunk边界续），PROCESSING/12 |
+| append至页21、24 | 提交 `chunk_000012_000022`、`chunk_000022_000025`，最后一块后 COMPLETE/25 |
+| beginReprocess创建新gen pending/0；append页0 + flushPartial | primary仍旧gen COMPLETE/25，pending 1；旧缓存load仍读旧gen |
+| beginReprocess再次，续页1..24并finish | 返回同 pending gen/completedPages=1；primary变新gen COMPLETE/25，pending清空，旧gen目录已删 |
+
+`DocumentCache.load` 在25页全部完成后也能反序列化（空文字页面只验证页数/元数据/chunk），再次证明页面级缓存可独立还原。
+
+第三轮已知边界：未实现GPU、多个OCR实例并行或设备自适应并发（按用户要求只先做分块/渐进与阶段并行）；
+发布前缀若未来页改变全局字体/跨页合并，已显示尾部可能被重算；逐字裁切图片异步加载造成短暂占位；
+force-stop/断电不会执行finally，未提交的暂存页可能丢失，但此前已提交块/manifest安全；列表在进入时取快照，后台完成不会实时推送刷新。
+
+## 2026-12-23 第二轮结果：预览跳转、旋转校正、本地处理缓存
 
 环境同上：`repdf_api35` 可见窗口模拟器，Android 15/API 35。真机仍未连接，本轮全部结果均来自模拟器。
 

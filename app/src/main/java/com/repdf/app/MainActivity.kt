@@ -41,6 +41,7 @@ sealed interface AppScreen {
         val path: String,
         val title: String,
         val cachedEntryId: String? = null,
+        val reprocessEntryId: String? = null,
         val initialPreprocess: PagePreprocessSettings? = null,
         val sessionNonce: Long = 0L,
     ) : AppScreen
@@ -149,22 +150,13 @@ fun RepdfApp() {
             },
             onReprocess = { entry ->
                 if (cacheBusyId == null) {
-                    scope.launch {
-                        cacheBusyId = entry.id
-                        try {
-                            val cached = withContext(Dispatchers.IO) { DocumentCache.load(context, entry.id) }
-                            val previousSettings = cached?.preprocess
-                            try {
-                                cached?.source?.close()
-                            } catch (_: Throwable) {
-                            }
-                            // Keep the existing cache until the fresh analysis succeeds;
-                            // DocumentCache.save replaces it atomically.
-                            openFresh(entry.sourcePath, entry.title, previousSettings)
-                        } finally {
-                            cacheBusyId = null
-                        }
-                    }
+                    sessionSerial++
+                    screen = AppScreen.Reader(
+                        path = entry.sourcePath,
+                        title = entry.title,
+                        reprocessEntryId = entry.id,
+                        sessionNonce = sessionSerial,
+                    )
                 }
             },
             onClear = { entry ->
@@ -186,8 +178,9 @@ fun RepdfApp() {
             path = current.path,
             title = current.title,
             cachedEntryId = current.cachedEntryId,
+            reprocessEntryId = current.reprocessEntryId,
             initialPreprocess = current.initialPreprocess,
-            sessionKey = "${current.path}|${current.cachedEntryId.orEmpty()}|${current.sessionNonce}",
+            sessionKey = "${current.path}|${current.cachedEntryId.orEmpty()}|${current.reprocessEntryId.orEmpty()}|${current.sessionNonce}",
             onBack = {
                 screen = AppScreen.Home
                 cacheRefresh++
