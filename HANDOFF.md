@@ -2,6 +2,7 @@
 
 最后更新：2026-12-23（Asia/Shanghai）
 源码目录（当前机器）：`D:\WORKSPACE\repdf`
+当前版本：`0.1.1`（`versionCode = 2`）
 
 > 环境更新（2026-12-22）：当前机器已安装 Android Studio Rabbit 2 2026.2.2 Patch 3
 > （`D:\APP\Android\Android Studio`）。开发工具已整理到稳定路径：Android SDK
