@@ -13,12 +13,13 @@ import com.repdf.core.SourceLine
 import com.repdf.core.TextUtil
 import kotlinx.coroutines.tasks.await
 import java.io.Closeable
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private data class InkRun(val start: Int, val end: Int)
+internal data class InkRun(val start: Int, val end: Int)
 
-private data class GlyphBox(
+internal data class GlyphBox(
     val text: String,
     val start: Int,
     val end: Int,
@@ -178,46 +179,14 @@ class OnDeviceOcr : Closeable {
         }
         if (runs.isEmpty()) return null
 
-        // Align recognized characters with physical glyph runs. Clean lines
-        // have a 1:1 correspondence. For a missing/extra OCR character we
-        // still keep the physical runs as indivisible visual units: merge the
-        // closest runs when there are too many, or attach remaining characters
-        // to the last run when OCR returned more characters than ink groups.
+        // Align recognized characters with physical glyph runs. A one-to-one
+        // zip is not enough: two touching Latin capitals (e.g. "MV" in a bold
+        // heading) merge into one ink run, while a Chinese glyph such as 扑 can
+        // split into two column runs (扌 + 卜). Naive counting shifts every
+        // following crop boundary. A small width-aware DP allows one run to
+        // span several OCR characters and one character to span several runs.
         val aligned = runs.size == characters.length
-        val glyphs: List<GlyphBox> = when {
-            runs.size == characters.length -> characters.mapIndexed { index, char ->
-                GlyphBox(char.toString(), runs[index].start, runs[index].end, ocrSpaceBefore[index])
-            }
-
-            runs.size > characters.length -> {
-                val merged = runs.map { InkRun(it.start, it.end) }.toMutableList()
-                while (merged.size > characters.length) {
-                    var bestIndex = 0
-                    var bestGap = Int.MAX_VALUE
-                    for (index in 0 until merged.size - 1) {
-                        val gap = merged[index + 1].start - merged[index].end
-                        if (gap < bestGap) {
-                            bestGap = gap
-                            bestIndex = index
-                        }
-                    }
-                    merged[bestIndex] = InkRun(merged[bestIndex].start, merged[bestIndex + 1].end)
-                    merged.removeAt(bestIndex + 1)
-                }
-                characters.mapIndexed { index, char ->
-                    GlyphBox(char.toString(), merged[index].start, merged[index].end, ocrSpaceBefore[index])
-                }
-            }
-
-            else -> runs.mapIndexed { index, run ->
-                val text = if (index == runs.lastIndex) {
-                    characters.substring(index)
-                } else {
-                    characters[index].toString()
-                }
-                GlyphBox(text, run.start, run.end, ocrSpaceBefore[index])
-            }
-        }
+        val glyphs = alignGlyphs(characters, ocrSpaceBefore, runs) ?: return null
 
         val wordGapThreshold = max(2f, box.height() * 0.24f)
         val units = ArrayList<OcrUnit>()
@@ -396,3 +365,103 @@ private data class OcrUnit(
     val cjk: Boolean,
     val spaceHint: Boolean,
 )
+
+/**
+ * Minimum-cost monotonic alignment of OCR characters to horizontal ink runs.
+ * Besides 1:1 matches it may join adjacent runs for one character or assign
+ * several characters to one touching run. Real scans need both: for example
+ * bold "MV" can touch into one column run, while 扑 splits into 扌 and 卜.
+ * A small per-extra penalty keeps ordinary text on the 1:1 path.
+ */
+internal fun alignGlyphs(
+    characters: String,
+    ocrSpaceBefore: BooleanArray,
+    runs: List<InkRun>,
+): List<GlyphBox>? {
+    val charCount = characters.length
+    val runCount = runs.size
+    if (charCount == 0 || runCount == 0) return null
+    val weights = DoubleArray(charCount) { widthWeight(characters[it]).toDouble() }
+    val totalWeight = weights.sum().coerceAtLeast(0.01)
+    val unitScale = (runs.last().end - runs.first().start).toDouble() / totalWeight
+
+    val dp = Array(charCount + 1) { DoubleArray(runCount + 1) { Double.POSITIVE_INFINITY } }
+    val previousChar = Array(charCount + 1) { IntArray(runCount + 1) { -1 } }
+    val previousRun = Array(charCount + 1) { IntArray(runCount + 1) { -1 } }
+    dp[0][0] = 0.0
+    val maxMerged = 4
+    val extraPenalty = 0.08
+
+    fun relax(fromChar: Int, fromRun: Int, toChar: Int, toRun: Int, cost: Double) {
+        val candidate = dp[fromChar][fromRun] + cost
+        if (candidate < dp[toChar][toRun] - 1e-9) {
+            dp[toChar][toRun] = candidate
+            previousChar[toChar][toRun] = fromChar
+            previousRun[toChar][toRun] = fromRun
+        }
+    }
+
+    for (ci in 0..charCount) {
+        for (ri in 0..runCount) {
+            if (dp[ci][ri].isInfinite()) continue
+            if (ci < charCount && ri < runCount) {
+                val actual = (runs[ri].end - runs[ri].start).toDouble()
+                val expected = weights[ci] * unitScale
+                relax(ci, ri, ci + 1, ri + 1, abs(actual - expected) / unitScale)
+            }
+            if (ci < charCount) {
+                val expected = weights[ci] * unitScale
+                val limit = min(maxMerged, runCount - ri)
+                for (used in 2..limit) {
+                    val actual = (runs[ri + used - 1].end - runs[ri].start).toDouble()
+                    val cost = abs(actual - expected) / unitScale + extraPenalty * (used - 1)
+                    relax(ci, ri, ci + 1, ri + used, cost)
+                }
+            }
+            if (ri < runCount) {
+                val actual = (runs[ri].end - runs[ri].start).toDouble()
+                val limit = min(maxMerged, charCount - ci)
+                var weightSum = 0.0
+                for (used in 1..limit) {
+                    weightSum += weights[ci + used - 1]
+                    if (used == 1) continue
+                    val expected = weightSum * unitScale
+                    val cost = abs(actual - expected) / unitScale + extraPenalty * (used - 1)
+                    relax(ci, ri, ci + used, ri + 1, cost)
+                }
+            }
+        }
+    }
+    if (dp[charCount][runCount].isInfinite()) return null
+
+    val groups = ArrayList<GlyphBox>(charCount)
+    var ci = charCount
+    var ri = runCount
+    while (ci > 0 && ri > 0) {
+        val pi = previousChar[ci][ri]
+        val pj = previousRun[ci][ri]
+        if (pi < 0 || pj < 0) return null
+        groups.add(
+            GlyphBox(
+                text = characters.substring(pi, ci),
+                start = runs[pj].start,
+                end = runs[ri - 1].end,
+                spaceBefore = ocrSpaceBefore[pi],
+            ),
+        )
+        ci = pi
+        ri = pj
+    }
+    if (ci != 0 || ri != 0) return null
+    groups.reverse()
+    return groups
+}
+
+private fun widthWeight(c: Char): Float = when {
+    c.isDigit() -> 0.50f
+    c.isUpperCase() -> 0.58f
+    c.isLowerCase() -> 0.48f
+    TextUtil.isCjkPunctuation(c) || c in ",.;:!?)]}'-–—…·•/\\\"" -> 0.36f
+    TextUtil.isCjk(c) -> 1.0f
+    else -> 0.48f
+}
