@@ -66,39 +66,17 @@ class ReflowQualityTest {
             for (block in result.document.blocks) {
                 val content = block.content as? ScannedBlockContent ?: continue
                 val nonSpaceTokens = content.tokens.filterNot { it.isWhitespace }
-                val sourceLines = result.layout.blocks.firstOrNull { it.id == block.id }?.lines.orEmpty()
                 assertTrue("non-empty OCR block", nonSpaceTokens.isNotEmpty())
                 checkedBlocks++
                 checkedTokens += nonSpaceTokens.size
 
-                // Each source line keeps its measured ink-height reference;
-                // all tokens on one line share it, while different lines no
-                // longer collapse to one paragraph-wide OCR-box median.
-                val refsByLine = nonSpaceTokens.groupBy { it.lineTop }
-                for ((lineTop, tokens) in refsByLine) {
-                    assertEquals(
-                        "one reference per source line ${block.id}@$lineTop",
-                        1,
-                        tokens.map { it.lineHeight }.distinct().size,
-                    )
-                }
-                val lineRefs = refsByLine.values.map { it.first().lineHeight }
-                assertTrue("all references positive in ${block.id}", lineRefs.all { it > 0f })
-                assertTrue(
-                    "measured line references stay in one typographic band in ${block.id}",
-                    lineRefs.max() / lineRefs.min() < 1.6f,
+                // Every crop in a block uses one typographic reference, even
+                // though raw OCR line boxes vary with ascenders/punctuation.
+                assertEquals(
+                    "one font reference for ${block.id}",
+                    1,
+                    nonSpaceTokens.map { it.lineHeight }.distinct().size,
                 )
-                for (token in nonSpaceTokens) {
-                    val sourceLine = sourceLines.firstOrNull { it.bbox.top == token.lineTop }
-                    if (sourceLine != null && sourceLine.referenceLineHeight > 0f) {
-                        assertEquals(
-                            "source-line measurement reaches token in ${block.id}",
-                            sourceLine.referenceLineHeight,
-                            token.lineHeight,
-                            0.001f,
-                        )
-                    }
-                }
 
                 val glyphPx = when (block.kind) {
                     ReflowBlockType.HEADING -> bodyGlyphPx * 1.30f

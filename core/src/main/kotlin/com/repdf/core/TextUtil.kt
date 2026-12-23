@@ -149,25 +149,6 @@ object TextUtil {
         return false
     }
 
-    private const val SENTENCE_CLOSERS = "”’」』】）》〉〕）)]}\"'"
-
-    /**
-     * Strong sentence-ending punctuation used by the conservative paragraph
-     * merge pass. Commas, colons and semicolons usually mean "continues";
-     * closing quotes/brackets after a sentence mark are transparent.
-     */
-    fun endsWithStrongTerminal(text: String): Boolean {
-        val t = normalizeLine(text).trimEnd()
-        var end = t.length - 1
-        while (end >= 0 && t[end] in SENTENCE_CLOSERS) end--
-        if (end < 0) return false
-        return when (t[end]) {
-            '。', '！', '？', '!', '?', '…' -> true
-            '.' -> !(end >= 1 && t[end - 1].isDigit())
-            else -> false
-        }
-    }
-
     /**
      * Join two visual lines of the same paragraph.
      * CJK text is joined without spaces; Latin text gets a space; a trailing

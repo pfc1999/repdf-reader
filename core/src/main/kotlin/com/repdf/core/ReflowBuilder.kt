@@ -239,14 +239,14 @@ object ReflowBuilder {
             previous.content is ScannedBlockContent && current.content is ScannedBlockContent -> {
                 val prev = previous.content as ScannedBlockContent
                 val cur = current.content as ScannedBlockContent
-                // Each source line carries its own measured ink-height
-                // reference. Keep those references across the page boundary;
-                // only the synthetic separator needs a nearby reference.
+                // Each block was normalized independently from its OCR lines;
+                // a cross-page continuation must use one shared typographic
+                // reference or the second half suddenly changes glyph size.
                 val referenceHeight = prev.tokens.firstOrNull { !it.isWhitespace }?.lineHeight
                     ?: cur.tokens.firstOrNull { !it.isWhitespace }?.lineHeight
                     ?: 1f
                 val tokens = ArrayList<OcrToken>(prev.tokens.size + cur.tokens.size + 1)
-                tokens.addAll(prev.tokens)
+                tokens.addAll(prev.tokens.map { it.copy(lineHeight = referenceHeight) })
                 if (TextUtil.needsTokenSpace(prevText, curText) && tokens.isNotEmpty() && tokens.last().isWhitespace.not()) {
                     val first = cur.tokens.firstOrNull()
                     tokens.add(
@@ -262,7 +262,7 @@ object ReflowBuilder {
                         ),
                     )
                 }
-                tokens.addAll(cur.tokens)
+                tokens.addAll(cur.tokens.map { it.copy(lineHeight = referenceHeight) })
                 ScannedBlockContent(tokens, TextUtil.joinTwoLines(prevText, curText))
             }
 

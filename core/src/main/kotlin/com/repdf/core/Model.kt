@@ -128,8 +128,6 @@ data class SourceLine(
     val italic: Boolean = false,
     val isVertical: Boolean = false,
     val sourceOrder: Int = 0,
-    /** Per-line em-equivalent reference calibrated from measured Han ink heights, in page points; 0 = paragraph fallback. */
-    val referenceLineHeight: Float = 0f,
 ) : Serializable
 
 enum class SourceObjectKind { IMAGE, VECTOR }

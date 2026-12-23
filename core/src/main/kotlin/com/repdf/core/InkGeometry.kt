@@ -26,89 +26,36 @@ object InkGeometry {
         val width = max(0, right - left)
         val counts = IntArray(width)
         if (width == 0 || bottom <= top) return counts
-        val rules = if (excludeHorizontalRules) {
-            horizontalRuleRows(luma, bitmapWidth, left, top, right, bottom, threshold)
-        } else {
-            BooleanArray(bottom - top)
-        }
-        for (y in top until bottom) {
-            val row = y * bitmapWidth
-            if (rules[y - top]) continue
-            for (x in left until right) {
-                if (luma[row + x] <= threshold) counts[x - left]++
-            }
-        }
-        return counts
-    }
-
-    /**
-     * Rows in the bottom zone containing one long horizontal ink run. These
-     * are excluded from horizontal glyph splitting and from reference-height
-     * samples, while crop bounds still include them.
-     */
-    fun horizontalRuleRows(
-        luma: IntArray,
-        bitmapWidth: Int,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
-        threshold: Int,
-    ): BooleanArray {
-        val height = max(0, bottom - top)
-        val rules = BooleanArray(height)
-        if (height == 0 || right <= left) return rules
+        val height = bottom - top
         val minRuleRun = max(8, (height * 0.85f).roundToInt())
         val ruleZoneTop = top + (height * 0.64f).roundToInt()
-        for (y in ruleZoneTop until bottom) {
+        for (y in top until bottom) {
             val row = y * bitmapWidth
             var run = 0
             var longest = 0
+            var darkColumns = 0
             for (x in left until right) {
                 if (luma[row + x] <= threshold) {
                     run++
+                    darkColumns++
                 } else {
                     if (run > longest) longest = run
                     run = 0
                 }
             }
             if (run > longest) longest = run
-            if (longest >= minRuleRun) rules[y - top] = true
-        }
-        return rules
-    }
-
-    /**
-     * Vertical ink extent of one Han glyph's columns, used only as a
-     * per-character height sample. Decorative horizontal rule rows are ignored.
-     */
-    fun glyphInkHeight(
-        luma: IntArray,
-        bitmapWidth: Int,
-        threshold: Int,
-        left: Int,
-        right: Int,
-        top: Int,
-        bottom: Int,
-        horizontalRuleRows: BooleanArray,
-    ): Int? {
-        if (right <= left || bottom <= top) return null
-        var firstRow = Int.MAX_VALUE
-        var lastRow = -1
-        var inkPixels = 0
-        for (y in top until bottom) {
-            if (y - top in horizontalRuleRows.indices && horizontalRuleRows[y - top]) continue
-            val row = y * bitmapWidth
+            if (darkColumns == 0) continue
+            if (excludeHorizontalRules && y >= ruleZoneTop && longest >= minRuleRun) {
+                // A long horizontal rule near the baseline connects otherwise
+                // separate glyph columns (underlined words). Keep it for the
+                // crop pixels/vertical extent, but not for horizontal splits.
+                continue
+            }
             for (x in left until right) {
-                if (luma[row + x] <= threshold) {
-                    if (y < firstRow) firstRow = y
-                    if (y > lastRow) lastRow = y
-                    inkPixels++
-                }
+                if (luma[row + x] <= threshold) counts[x - left]++
             }
         }
-        if (lastRow < firstRow || inkPixels < 2) return null
-        return lastRow - firstRow + 1
+        return counts
     }
 
     /**

@@ -48,16 +48,7 @@ class PipelineSmokeTest {
                     "items=${result.document.items.size} " +
                     "kinds=${result.document.blocks.groupingBy { it.kind }.eachCount()}",
             )
-            val allLines = result.pageContents.flatMap { it.lines }
-            val measuredLines = allLines.count { it.referenceLineHeight > 0f }
-            println("SMOKE lowQuality: measured line-height references=$measuredLines/${allLines.size}")
-            val referenceRatios = allLines.filter { it.referenceLineHeight > 0f && it.bbox.height > 0f }
-                .map { it.referenceLineHeight / it.bbox.height }.sorted()
-            val medianRatio = referenceRatios.getOrNull(referenceRatios.size / 2) ?: 0f
-            println("SMOKE lowQuality: calibrated reference/OCR-box median=$medianRatio")
             assertTrue("progress was reported", lastDone > 0)
-            assertTrue("real OCR lines carry measured ink-height references", measuredLines > 0)
-            assertTrue("ink reference stays calibrated to the existing em target", medianRatio in 0.70f..1.30f)
             assertTrue("every scanned page has OCR lines", result.pageContents.all { it.lines.isNotEmpty() })
             assertTrue("pages are scanned", result.pageContents.all { it.kind == PageKind.SCANNED })
             assertTrue("reflow items exist", result.document.items.isNotEmpty())
