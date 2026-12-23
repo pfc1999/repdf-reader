@@ -137,6 +137,45 @@
 > - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
 >   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
 
+> **2026-12-23 第六轮（当前最终实现）：精细逐行字高参考 + 保守段落补合并**
+> - `core/LineHeightEstimator.kt`（新，纯JVM）：`LineHeightObservation` 保存每OCR行像素坐标、group及该行汉字墨迹高度样本。
+>   行宽≥pageWidthPx/3且至少6个有效Han样本（高度2..boxHeight*1.10+1）才尝试自身测量；用邻域平滑众数
+>   （每桶score=2*本桶+左右邻桶，平手取本桶count大者），置信度=距mode±max(1,8%mode)的support/sampleCount，须≥0.34；
+>   sup/sub与偶发异常主要由mode投票（极端超高样本先被box sanity过滤）。长行低样本/无可靠mode则回退邻居。
+> - 短行/低样本：优先同一OCR textBlock(group)且style proxy兼容（OCR框高差≤max(3px,24%max)，水平重叠≥45%minWidth）的
+>   最近可靠行；同group无邻居才找页面其它group兼容行。前后都可靠：差≤max(2px,18%max)取均值，差大取更接近本行boxHeight的一侧；
+>   只有一侧用单侧（confidence0.7）；都无返回unresolved（PageAnalyzer再回退实测段内中位数→OCR行框中位数）。
+> - **校准**：`LineHeightEstimator.lineBoxCalibration`对source=LONG_MODE的可靠长行取median(inkHeight/boxHeight)（0.20..1.25）；
+>   OnDeviceOcr存 `SourceLine.referenceLineHeight=(measuredInkPx/calibration)/scale`，是等效OCR行框/em参考而非原始墨迹像素。
+>   新扫描实机真OCR冒烟：`measured line-height references=73/73`，`calibrated reference/OCR-box median=1.0230`；
+>   避免直接拿墨迹高度作分母导致整体放大~1/0.8。每行参考随SourceToken.lineHeight传入渲染 factor=glyphPx/token.lineHeight。
+> - `InkGeometry`新增 `horizontalRuleRows`（columnInkCounts共用，底部区连续暗run≥max(8,0.85h)只从横向分字/测量剔除，不删crop）、
+>   `glyphInkHeight`（统计单位x列内非装饰行的墨迹top..bottom）。OnDeviceOcr.refineLine收集单字Han样本，recognize后整页
+>   estimate并写各SourceLine；fallback ML Kit lines有Observation但无样本，由PageAnalyzer段内实测fallback。
+> - `PageAnalyzer.buildTokens`: 每行取自己的referenceLineHeight；为0则取该段有实测值兄弟的中位数，再回退原OCR行框高度中位；
+>   每个token及该行合成空格使用该行参考。标题合并 `mergeAdjacentHeadingLines`、`ReflowBuilder`跨页扫描段合并不再把所有token
+>   lineHeight覆盖成同值，保留各行参考（仅新合成空格使用邻近行参考）。`DocumentAnalyzerTest`原无实测合成行仍通过旧fallback，
+>   新增实测逐行保留和未测量行段内fallback测试。旧ReflowQualityTest“同块distinct==1”更新为新不变量：同源行token同参考、
+>   有SourceLine测量则token完全一致、块内max/min<1.6。
+> - `core/ParagraphMergeEstimator.kt`（新，纯策略）+`ParagraphBlockMerger.kt`（新，格式化）：
+>   PageAnalyzer在flushParagraph之后、assignHeadingLevels前调用`mergeConservativeParagraphFragments`，仅相邻两block均PARAGRAPH且START，
+>   前末行与后首行水平重叠≥45%minLineWidth（同一文本栏，防双栏误合）。
+>   - 字号差≤18%max；前块末行 width/同栏同字号候选最大宽度≥**0.86**；候选列宽/左边界由页面文本行（非硬编码页宽）按字号容差
+>     max(1.5,22%max)与overlap≥45%minWidth计算。
+>   - 行末强终止：`TextUtil.endsWithStrongTerminal`透明跳过行尾`”’」』】）》〉〕）)]}"'`后，仅`。！？!?…`及非小数点的`.`；
+>     逗号/顿号/分号/冒号不算强终止。下一行`isListParagraph`拒绝；firstLineIndentEm>0.35拒绝。
+>   - 下一行相对列左边界缩进≤max(1.5pt,0.55×font)；基线 pitch=下一行top−上一行top须>0，典型pitch取prev/next块内部pitch中位，
+>     单片无pitch时fallback max(font)*1.65；边界pitch≤typical*1.25+1pt。大段距/样式差/非正文/跨栏未通过候选不合并。
+>   - 合并调用ParagraphBlockMerger：bbox union、lines相加、lastLineFillRatio用后块、hanging保留、order重排；
+>     CJK无空格，英文需needsTokenSpace时插合成空白token；英文换行`letter-`+小写续词去掉文字和末token的连字符且不补空格；
+>     其他标点按TextUtil.joinTwoLines。只合并不拆段，不处理误标HEADING/CAPTION/LIST/FORMULA等；不跨页（已有跨页规则独立）。
+> - 测试：`LineHeightEstimatorTest`6（众数异常投票、短行两邻均值且忽略自身样本、首尾单邻、不同style不借、长行样本不足、校准）；
+>   `ParagraphMergeEstimatorTest`8（正例/弱标点/抖动、强终止与闭引号、短行/缩进、段距/style/alignment/nonparagraph、
+>   list marker/explicit indent、CJK无空格/英文补空格/英文断词去hyphen等合并格式）；DocumentAnalyzer +2，原core50→**66通过**。
+>   `:app:testDebugUnitTest`2通过；设备 `:app:connectedDebugAndroidTest` **9/9**通过（188.186s），真实两样例OCR/排版回归、
+>   缓存分块、旋转、预处理全通过；Smoke新增实测参考数与校准比例断言；ReflowQuality改按逐行不变量验证。
+> - 提交见`git log`最新。此轮不涉及GPU/多OCR并行，也没做原生矢量字体基线/真实PDF下划线专项。
+
 ## 1. 当前状态（一句话）
 
 已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试、离线样例验证

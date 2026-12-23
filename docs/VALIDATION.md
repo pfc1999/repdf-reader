@@ -23,7 +23,63 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23 第五轮）：页码范围直接输入、扫描上下标/下划线完整保留
+## 最新结果（2026-12-23 第六轮）：逐行字高参考与保守段落补合并
+
+环境：API35 可见模拟器。无真机，仍只做 Android/真实OCR回归和纯JVM算法测试。
+
+### 1. 精细逐行字形高度估计
+
+- 新 `LineHeightEstimator`（core纯JVM）及 `SourceLine.referenceLineHeight`。OnDeviceOcr在 `refineLine` 中除上下标/下划线
+  裁切扩展外，还通过 `InkGeometry.horizontalRuleRows` 标记装饰横线（只从测量/水平分字剔除），并用 `glyphInkHeight`
+  对每个汉字所在列统计实际 ink top..bottom 高度。只有Unicode汉字范围样本参与，标点/拉丁/数字/上下标小样本不参与mode。
+- 行宽阈值=页面分析位图宽/3；样本≥6才计算自身参考。平滑众数给邻桶一像素抖动容忍，置信度要求≥0.34；
+  异常过高样本先受OCR行框高度上限约束，偶发上/下标小样本由mode投票淘汰。长行样本不足/无可靠mode也走邻居。
+- 短行或低样本：只借同一MLKit textBlock（同group）且OCR框高度差≤max(3px,24%max)、水平重叠≥45%minWidth的可靠邻居；
+  同group没有邻居才尝试其它group的兼容同风格行。双邻居差≤max(2px,18%max)时取平均；差异大时选与本行OCR框高更接近者，
+  单侧直接使用，无邻居返回UNRESOLVED。PageAnalyzer最后的fallback=实测段内中位数→原OCR行框高度段内中位数。
+- **显示字号校准**：直接以墨迹高度取代OCR行框高度作为分母会放大字符。`lineBoxCalibration`取所有可靠LONG_MODE行的
+  median(inkHeight / OCR-boxHeight)，有效范围0.20..1.25；OnDeviceOcr存的是 `(inkHeight / calibration) / analysisScale`，
+  即等效OCR框/em参考（pt）。这样新的逐行测量仍接入原 `glyphPx / token.lineHeight` 渲染目标，不会整体变大。
+  新扫描真实OCR日志：`SMOKE lowQuality: measured line-height references=73/73`、
+  `calibrated reference/OCR-box median=1.0230162`。说明73行全部有测量，整体尺度与旧OCR框基准基本一致。
+- `PageAnalyzer.buildTokens`改为每行使用自己的实测参考；为0时用同段实测兄弟的中位，再回退OCR框中位。每个token（包括
+  该行内插入的空白）使用所在行的参考。`mergeAdjacentHeadingLines`、`ReflowBuilder`跨页扫描段合并均保留逐token参考，
+  不再把整块覆盖为一个值，只给新合成空格选邻近参考。
+- 回归：`DocumentAnalyzerTest`新增2项：同一段两行实测20pt/28pt保持不同但各自全行token一致；实测26/24同段中位数25pt
+  传给无实测兄弟。原“同一段都归一为23”的合成测试无实测值仍按旧fallback23通过。ReflowQualityTest旧“每块仅1种lineHeight”
+  假设改为逐行不变量：一行内token同参考、其值等于SourceLine实测、块内max/min<1.6；该真实19页排版测试通过。
+- `LineHeightEstimatorTest`6项通过：①[20×4,21,22,8,42]样本得mode20，42被框高上限拒绝，8被众数投票淘汰；
+  ②短行自己8个15px样本被忽略，用同group可靠邻居20/22平均21；③首尾单邻20；④box高40与邻24不兼容返回unresolved；
+  ⑤长行仅3样本不自信回退；⑥两长行ink20/30对应OCR框25/40，page calibration中位0.775，归一后25.806/38.710px。
+
+### 2. 保守段落补合并
+
+- 新纯策略 `ParagraphMergeEstimator.shouldMerge(ParagraphMergeEvidence)`；PageAnalyzer在 `flushParagraph()` 之后、
+  标题级别赋值与标题合并之前 `mergeConservativeParagraphFragments()`，只对相邻的普通PARAGRAPH、START块尝试。
+- 参数与硬边界：前末行与后首行水平重叠须≥45%minLineWidth（同一文本栏，双栏左右无重叠拒绝）；字号差≤18%max；上一块末行宽度/同栏同字体候选最大宽度≥0.86（列指标由当前页面所有非空文本行计算，
+  字号差≤max(1.5,22%max)且水平overlap≥45%minWidth；左边界取兼容行最小left）。后一行无显式firstLineIndentEm>0.35、
+  相对列左实际缩进≤max(1.5pt,0.55×font)。前文强句末 `endsWithStrongTerminal`：先跳过尾随引号/括号，再判断
+  `。！？!?…`与小数点以外的`.`；逗号、顿号、分号、冒号不是强终止。后文 `isListParagraph`直接拒绝。
+  典型基线pitch取前后块内部top-to-top的中位，单行块fallback max(font)*1.65；边界pitch>typical*1.25+1pt或≤0拒绝。
+  样式/对齐/块类型、显式缩进、大间距都是强拒绝条件。
+- 新 `ParagraphBlockMerger`：合并bbox union、lines顺序拼接、lastLineFillRatio取后块、hanging取可用值、order重排。
+  扫描CJK无额外空格，拉丁/英文需要时插 whitespace token；英文 `inter-` + `national` 同时从文本与末尾crop token
+  去掉断词连字符且不补空格。原生文本tokens为空仍按joinTwoLines合并文字/行。只补合并不拆段：
+  误标为HEADING/CAPTION/LIST/FORMULA等的块不在此规则内，跨页仍由原跨页规则处理。
+- `ParagraphMergeEstimatorTest`8项：正例与弱停顿（逗号/分号）及2.5pt OCR jitter可合并；句号/问号/叹号/省略号/
+  被引号或括号包住的句末/英文句点拒绝；小数点3.14不误判；短前文250/300、下一行8pt缩进、大gap26 vs typical18拒绝；
+  字体12→15、居中、非PARAGRAPH、无标点但段距28拒绝；下一行列表编号/圆点、显式firstLineIndentEm1.5、pitch0拒绝；
+  合并格式测试验证CJK无空格/保留20与24两种行参考/bbox底154/填充率0.8，英文补一个空格，英文断词去除hyphen。
+
+### 最终结果
+
+- `:core:test` **66 / 66**通过（上轮50 + LineHeightEstimator6 + ParagraphMergeEstimator/BlockMerger8 + DocumentAnalyzer2）。
+- `:app:testDebugUnitTest` **2 / 2**通过。
+- `:app:connectedDebugAndroidTest --offline` **9 / 9**通过，`tests=9 failures=0 errors=0 skipped=0`，**188.186秒**。
+  包括真实新扫描/带表格公式OCR与版面、逐字排版回归、分块缓存/续读、旋转、预处理。
+- 真机仍未连接，未做真机/GPU性能验收。补合并策略为启发式，只减少符合条件的误拆分；误标标题/图注或需要拆段的相反错误不在本轮范围。
+
+## 2026-12-23 第五轮结果：页码范围直接输入、扫描上下标/下划线完整保留
 
 环境：`repdf_api35` 可见模拟器，Android 15/API35；真机未连接。
 

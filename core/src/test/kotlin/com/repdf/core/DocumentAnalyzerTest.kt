@@ -55,6 +55,40 @@ class DocumentAnalyzerTest {
     }
 
     @Test
+    fun `measured per-line ink references are preserved inside one paragraph`() {
+        val lines = listOf(
+            textLine(
+                "第一行使用自身测得的墨迹高度作为参考", 50f, 100f, 350f,
+                height = 20f, fontSize = 12f, referenceLineHeight = 20f,
+            ),
+            textLine(
+                "第二行也用另一实测参考而不被段落中位数覆盖", 50f, 132f, 350f,
+                height = 24f, fontSize = 12f, referenceLineHeight = 28f,
+            ),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED)))
+        val paragraph = layout.blocks.single { it.type == BlockType.PARAGRAPH }
+        val byTop = paragraph.tokens.filterNot { it.isWhitespace }.groupBy { it.lineTop }
+        assertEquals(20f, byTop[100f]!!.first().lineHeight, 0.001f)
+        assertEquals(28f, byTop[132f]!!.first().lineHeight, 0.001f)
+        assertTrue(byTop.values.flatten().all { it.lineHeight > 0f })
+    }
+
+    @Test
+    fun `unmeasured line in a paragraph falls back to measured sibling median`() {
+        val lines = listOf(
+            textLine("有测量的第一行", 50f, 100f, 350f, height = 20f, referenceLineHeight = 26f),
+            textLine("没有测量的第二行", 50f, 132f, 350f, height = 22f, referenceLineHeight = 0f),
+            textLine("有测量的第三行", 50f, 164f, 350f, height = 21f, referenceLineHeight = 24f),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.SCANNED)))
+        val paragraph = layout.blocks.single { it.type == BlockType.PARAGRAPH }
+        val second = paragraph.tokens.filter { !it.isWhitespace && it.lineTop == 132f }
+        assertTrue(second.isNotEmpty())
+        assertEquals(25f, second.first().lineHeight, 0.001f)
+    }
+
+    @Test
     fun `explicit OCR word spacing is preserved`() {
         val elements = listOf(
             SourceElement("Transformer,", RectF(50f, 100f, 130f, 116f), spaceBefore = false, preSplit = true),

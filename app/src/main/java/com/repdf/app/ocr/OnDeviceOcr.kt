@@ -9,6 +9,8 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.repdf.core.RectF
 import com.repdf.core.InkGeometry
+import com.repdf.core.LineHeightEstimator
+import com.repdf.core.LineHeightObservation
 import com.repdf.core.SourceElement
 import com.repdf.core.SourceLine
 import com.repdf.core.TextUtil
@@ -25,6 +27,11 @@ internal data class GlyphBox(
     val start: Int,
     val end: Int,
     val spaceBefore: Boolean,
+)
+
+private data class RefinedLine(
+    val elements: List<SourceElement>,
+    val hanHeightsPx: List<Int>,
 )
 
 /**
@@ -57,11 +64,12 @@ class OnDeviceOcr : Closeable {
         val input = InputImage.fromBitmap(bitmap, 0)
         val result = recognizer.process(input).await()
         val lines = ArrayList<SourceLine>()
+        val observations = ArrayList<LineHeightObservation>()
         var order = 0
         var refinedCount = 0
         var fallbackCount = 0
 
-        for (block in result.textBlocks) {
+        for ((blockIndex, block) in result.textBlocks.withIndex()) {
             for (line in block.lines) {
                 val box = line.boundingBox ?: continue
                 if (box.width() < 2 || box.height() < 2) continue
@@ -84,10 +92,18 @@ class OnDeviceOcr : Closeable {
                             baselineY = bbox.bottom - bbox.height * 0.18f,
                             fontSize = max(1f, bbox.height * 0.8f),
                             runs = emptyList(),
-                            elements = refined,
+                            elements = refined.elements,
                             bold = false,
                             italic = false,
                             sourceOrder = order++,
+                        ),
+                    )
+                    observations.add(
+                        LineHeightObservation(
+                            leftPx = box.left.toFloat(), rightPx = box.right.toFloat(),
+                            topPx = box.top.toFloat(), bottomPx = box.bottom.toFloat(),
+                            hanHeightsPx = refined.hanHeightsPx,
+                            group = blockIndex,
                         ),
                     )
                     continue
@@ -122,6 +138,25 @@ class OnDeviceOcr : Closeable {
                         sourceOrder = order++,
                     ),
                 )
+                observations.add(
+                    LineHeightObservation(
+                        leftPx = box.left.toFloat(), rightPx = box.right.toFloat(),
+                        topPx = box.top.toFloat(), bottomPx = box.bottom.toFloat(),
+                        group = blockIndex,
+                    ),
+                )
+            }
+        }
+        val estimates = LineHeightEstimator.estimate(observations, bitmap.width.toFloat())
+        val calibration = LineHeightEstimator.lineBoxCalibration(observations, estimates)
+        for (index in lines.indices) {
+            val heightPx = estimates.getOrNull(index)?.heightPx ?: continue
+            if (heightPx > 0f && calibration != null && calibration > 0f) {
+                // Store an em/line-box-equivalent reference so the existing
+                // target font size remains calibrated; raw ink height alone
+                // would enlarge every glyph by roughly 1/calibration.
+                val equivalentBoxPx = heightPx / calibration
+                lines[index] = lines[index].copy(referenceLineHeight = equivalentBoxPx / scale)
             }
         }
         Log.d("RepdfOcr", "page $pageIndex: pixel-split lines=$refinedCount fallback=$fallbackCount")
@@ -135,7 +170,7 @@ class OnDeviceOcr : Closeable {
         box: Rect,
         lineText: String,
         scale: Float,
-    ): List<SourceElement>? {
+    ): RefinedLine? {
         val markedCharacters = ArrayList<Pair<Char, Boolean>>(lineText.length)
         var pendingSpace = false
         for (char in lineText) {
@@ -156,6 +191,9 @@ class OnDeviceOcr : Closeable {
         val bottom = box.bottom.coerceIn(top + 1, bitmapHeight)
         val threshold = otsuThreshold(luma, bitmapWidth, left, top, right, bottom)
         if (threshold < 0) return null
+        val horizontalRules = InkGeometry.horizontalRuleRows(
+            luma, bitmapWidth, left, top, right, bottom, threshold,
+        )
 
         val columnInk = InkGeometry.columnInkCounts(
             luma, bitmapWidth, left, top, right, bottom, threshold,
@@ -267,6 +305,7 @@ class OnDeviceOcr : Closeable {
         }
 
         val result = ArrayList<SourceElement>(units.size)
+        val hanHeightsPx = ArrayList<Int>()
         val lineHeightPx = bottom - top
         val maxVerticalExtension = InkGeometry.maxVerticalExtension(lineHeightPx)
         val verticalGapTolerance = InkGeometry.verticalGapTolerance(lineHeightPx)
@@ -305,6 +344,19 @@ class OnDeviceOcr : Closeable {
                 maxExtension = maxVerticalExtension,
                 gapTolerance = verticalGapTolerance,
             )
+            if (unit.text.length == 1 && LineHeightEstimator.isHanHeightCandidate(unit.text[0])) {
+                val height = InkGeometry.glyphInkHeight(
+                    luma = luma,
+                    bitmapWidth = bitmapWidth,
+                    threshold = threshold,
+                    left = unit.start,
+                    right = unit.end,
+                    top = top,
+                    bottom = bottom,
+                    horizontalRuleRows = horizontalRules,
+                )
+                if (height != null) hanHeightsPx.add(height)
+            }
             result.add(
                 SourceElement(
                     text = unit.text,
@@ -314,7 +366,7 @@ class OnDeviceOcr : Closeable {
                 ),
             )
         }
-        return result
+        return RefinedLine(result, hanHeightsPx)
     }
 
     private fun isStandalone(c: Char): Boolean = TextUtil.isCjk(c) || TextUtil.isCjkPunctuation(c)

@@ -254,6 +254,7 @@ class PageAnalyzer(
         }
         flushParagraph()
 
+        mergeConservativeParagraphFragments()
         assignHeadingLevels(bodyFont)
         mergeAdjacentHeadingLines()
         return buildPageLayout(bodyFont, emptyList())
@@ -990,7 +991,13 @@ class PageAnalyzer(
                         ?: previous.fontSize,
                 )
                 val tokens = ArrayList<SourceToken>(previous.tokens.size + block.tokens.size + 1)
-                tokens.addAll(previous.tokens.map { it.copy(lineHeight = referenceHeight) })
+                // Keep each source line's measured reference so tight heading
+                // lines with slightly different glyph heights still normalize
+                // to the same target size in the renderer.
+                tokens.addAll(previous.tokens)
+                val separatorReference = block.tokens.firstOrNull()?.lineHeight
+                    ?: previous.tokens.lastOrNull()?.lineHeight
+                    ?: referenceHeight
                 if (TextUtil.needsTokenSpace(previous.text, block.text) &&
                     tokens.isNotEmpty() && !tokens.last().isWhitespace
                 ) {
@@ -1000,7 +1007,7 @@ class PageAnalyzer(
                             text = " ",
                             bbox = RectF(previous.bbox.right, previous.bbox.top, previous.bbox.right + 0.3f * referenceHeight, previous.bbox.bottom),
                             lineTop = first?.lineTop ?: previous.bbox.top,
-                            lineHeight = referenceHeight,
+                            lineHeight = separatorReference,
                             lineBottom = first?.lineBottom ?: (previous.bbox.top + referenceHeight),
                             pageIndex = page.pageIndex,
                             isWhitespace = true,
@@ -1008,7 +1015,7 @@ class PageAnalyzer(
                         ),
                     )
                 }
-                tokens.addAll(block.tokens.map { it.copy(lineHeight = referenceHeight) })
+                tokens.addAll(block.tokens)
                 merged[merged.lastIndex] = previous.copy(
                     bbox = RectF(
                         min(previous.bbox.left, block.bbox.left),
@@ -1032,6 +1039,96 @@ class PageAnalyzer(
         }
         blocks.clear()
         blocks.addAll(merged)
+    }
+
+    /**
+     * Recovery pass for adjacent normal paragraph blocks that typography says
+     * are one paragraph: a full previous line without strong sentence-ending
+     * punctuation, followed at normal line pitch by an unindented, same-style
+     * line in the same text column. Hard semantic/style/large-spacing barriers
+     * always win; this pass only merges, never splits.
+     */
+    private fun mergeConservativeParagraphFragments() {
+        if (blocks.size < 2) return
+        val textLines = blocks.flatMap { it.lines }
+        val merged = ArrayList<LayoutBlock>(blocks.size)
+
+        fun columnMetrics(line: SourceLine): Pair<Float, Float> {
+            val font = max(1f, line.fontSize)
+            var fullWidth = line.bbox.width
+            var leftBoundary = line.bbox.left
+            for (candidate in textLines) {
+                if (candidate.text.isBlank()) continue
+                val cf = max(1f, candidate.fontSize)
+                if (abs(cf - font) > max(1.5f, 0.22f * max(cf, font))) continue
+                val overlap = min(line.bbox.right, candidate.bbox.right) -
+                    max(line.bbox.left, candidate.bbox.left)
+                val minWidth = min(line.bbox.width, candidate.bbox.width)
+                if (minWidth <= 0f || overlap < 0.45f * minWidth) continue
+                fullWidth = max(fullWidth, candidate.bbox.width)
+                leftBoundary = min(leftBoundary, candidate.bbox.left)
+            }
+            return max(1f, fullWidth) to leftBoundary
+        }
+
+        fun typicalPitch(block: LayoutBlock): Float? {
+            if (block.lines.size < 2) return null
+            val pitches = block.lines.zipWithNext().map { (a, b) -> b.bbox.top - a.bbox.top }.filter { it > 0f }
+            return medianOrNull(pitches)
+        }
+
+        fun shouldMerge(previous: LayoutBlock, current: LayoutBlock): Boolean {
+            if (previous.lines.isEmpty() || current.lines.isEmpty()) return false
+            val prevLast = previous.lines.last()
+            val curFirst = current.lines.first()
+            val prevFont = previous.fontSize
+            val curFont = current.fontSize
+            val (fullWidth, _) = columnMetrics(prevLast)
+            val (_, columnLeft) = columnMetrics(curFirst)
+            val horizontalOverlap = min(prevLast.bbox.right, curFirst.bbox.right) -
+                max(prevLast.bbox.left, curFirst.bbox.left)
+            val minLineWidth = min(prevLast.bbox.width, curFirst.bbox.width)
+            val sameTextColumn = minLineWidth > 0f && horizontalOverlap >= 0.45f * minLineWidth
+            val typical = medianOrNull(listOfNotNull(typicalPitch(previous), typicalPitch(current)))
+                ?: (max(prevFont, curFont) * 1.65f)
+            return ParagraphMergeEstimator.shouldMerge(
+                ParagraphMergeEvidence(
+                    previousIsParagraph = previous.type == BlockType.PARAGRAPH,
+                    currentIsParagraph = current.type == BlockType.PARAGRAPH,
+                    previousAlignment = previous.alignment,
+                    currentAlignment = current.alignment,
+                    previousFontSize = previous.fontSize,
+                    currentFontSize = current.fontSize,
+                    previousText = previous.text,
+                    currentText = current.text,
+                    currentFirstLineIndentEm = current.firstLineIndentEm,
+                    previousLastLineWidth = prevLast.bbox.width,
+                    columnFullWidth = fullWidth,
+                    currentFirstLineLeft = curFirst.bbox.left,
+                    columnLeft = columnLeft,
+                    boundaryBaselinePitch = curFirst.bbox.top - prevLast.bbox.top,
+                    typicalBaselinePitch = typical,
+                    sameTextColumn = sameTextColumn,
+                ),
+            )
+        }
+
+        fun mergeTwo(previous: LayoutBlock, current: LayoutBlock): LayoutBlock {
+            return ParagraphBlockMerger.merge(previous, current, page.pageIndex, page.kind == PageKind.SCANNED)
+        }
+
+        for (block in blocks) {
+            val previous = merged.lastOrNull()
+            if (previous != null && shouldMerge(previous, block)) {
+                merged[merged.lastIndex] = mergeTwo(previous, block)
+            } else {
+                merged.add(block)
+            }
+        }
+        blocks.clear()
+        blocks.addAll(merged.mapIndexed { index, block ->
+            if (block.order == index) block else block.copy(order = index)
+        })
     }
 
     private fun headingContinues(previous: LayoutBlock, current: LayoutBlock): Boolean {
@@ -1221,24 +1318,25 @@ class PageAnalyzer(
         val out = ArrayList<SourceToken>()
         var lastNonSpaceText = ""
         var firstLine = true
-        // OCR line boxes vary a few percent with ascenders, punctuation and
-        // scan noise. A per-line height as the font-size reference makes
-        // adjacent lines visibly different after reflow. Normalize the whole
-        // paragraph/heading to one reference height instead.
-        val referenceLineHeight = max(
+        // Prefer the measured Han ink-height reference attached to each OCR
+        // line. Lines with no reliable measurement fall back to the median of
+        // measured siblings, then to the legacy OCR box-height median.
+        val measuredReferences = paraLines.map { it.ref.line.referenceLineHeight }.filter { it > 0f }
+        val fallbackReferenceLineHeight = max(
             1f,
-            medianOrNull(paraLines.map { it.ref.line.bbox.height }.filter { it > 0f })
+            medianOrNull(measuredReferences)
+                ?: medianOrNull(paraLines.map { it.ref.line.bbox.height }.filter { it > 0f })
                 ?: (paraLines.firstOrNull()?.ref?.line?.bbox?.height ?: 1f),
         )
 
-        fun addSpace(line: SourceLine) {
+        fun addSpace(line: SourceLine, lineHeight: Float) {
             if (out.isEmpty() || out.last().isWhitespace) return
             out.add(
                 SourceToken(
                     text = " ",
                     bbox = RectF(line.bbox.left, line.bbox.top, line.bbox.left + 0.3f * line.bbox.height, line.bbox.bottom),
                     lineTop = line.bbox.top,
-                    lineHeight = referenceLineHeight,
+                    lineHeight = lineHeight,
                     lineBottom = line.bbox.bottom,
                     pageIndex = page.pageIndex,
                     isWhitespace = true,
@@ -1251,7 +1349,7 @@ class PageAnalyzer(
             val line = entry.ref.line
             val lineTop = line.bbox.top
             val rawLineHeight = max(1f, line.bbox.height)
-            val lineHeight = referenceLineHeight
+            val lineHeight = entry.ref.line.referenceLineHeight.takeIf { it > 0f } ?: fallbackReferenceLineHeight
             val lineBottom = line.bbox.bottom
             var elements = line.elements.filter { it.isImage || it.text.isNotBlank() }.sortedBy { it.bbox.left }
             if (elements.isEmpty()) {
@@ -1265,7 +1363,7 @@ class PageAnalyzer(
                 if (lastNonSpaceText.isNotEmpty() && firstText.isNotEmpty() &&
                     TextUtil.needsTokenSpace(lastNonSpaceText, firstText)
                 ) {
-                    addSpace(line)
+                    addSpace(line, lineHeight)
                 }
             }
             firstLine = false
@@ -1273,7 +1371,7 @@ class PageAnalyzer(
             var previousElement: SourceElement? = null
             for (element in elements) {
                 if (element.isImage) {
-                    if (previousElement != null && element.bbox.left - previousElement.bbox.right > 0.2f * rawLineHeight) addSpace(line)
+                    if (previousElement != null && element.bbox.left - previousElement.bbox.right > 0.2f * rawLineHeight) addSpace(line, lineHeight)
                     out.add(
                         SourceToken(
                             text = "",
@@ -1291,17 +1389,17 @@ class PageAnalyzer(
                 }
                 val pieces = splitOnSpaces(element)
                 for ((pieceIndex, piece) in pieces.withIndex()) {
-                    if (pieceIndex > 0) addSpace(line)
+                    if (pieceIndex > 0) addSpace(line, lineHeight)
                     val pieceText = TextUtil.normalizeLine(piece.text)
                     if (pieceText.isEmpty()) continue
                     if (previousElement != null && pieceIndex == 0) {
                         val explicitSpace = element.spaceBefore
                         if (explicitSpace == true) {
-                            addSpace(line)
+                            addSpace(line, lineHeight)
                         } else if (explicitSpace == null) {
                             val gap = piece.bbox.left - previousElement.bbox.right
                             val boundaryCjk = lastCharIsCjk(lastNonSpaceText) && TextUtil.isCjk(pieceText.first())
-                            if (gap > 0.2f * rawLineHeight && !boundaryCjk) addSpace(line)
+                            if (gap > 0.2f * rawLineHeight && !boundaryCjk) addSpace(line, lineHeight)
                         }
                     }
 

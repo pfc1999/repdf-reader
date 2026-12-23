@@ -10,6 +10,7 @@ fun textLine(
     bold: Boolean = false,
     elements: List<SourceElement> = emptyList(),
     runs: List<SourceRun> = emptyList(),
+    referenceLineHeight: Float = 0f,
 ): SourceLine = SourceLine(
     text = text,
     bbox = RectF(x, y, x + width, y + height),
@@ -18,6 +19,7 @@ fun textLine(
     runs = runs,
     elements = elements,
     bold = bold,
+    referenceLineHeight = referenceLineHeight,
 )
 
 fun nativeLine(text: String, x: Float, y: Float, width: Float, fontSize: Float = 12f, bold: Boolean = false): SourceLine {
