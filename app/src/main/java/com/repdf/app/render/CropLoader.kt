@@ -5,7 +5,7 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.repdf.app.pdf.PageMeta
-import com.repdf.app.pdf.PdfPageSource
+import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.core.OcrToken
 import com.repdf.core.RectF
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +27,7 @@ data class TokenCrop(
  * re-rendered at display resolution so they stay sharp.
  */
 class CropLoader(
-    private val source: PdfPageSource,
+    private val source: PageBitmapSource,
     private val metas: List<PageMeta>,
 ) {
     private val metaByPage = metas.associateBy { it.pageIndex }

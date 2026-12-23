@@ -37,6 +37,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import java.io.Closeable
+import java.io.Serializable
 
 data class ExtractedPage(
     val pageIndex: Int,
@@ -54,14 +55,14 @@ data class PageMeta(
     val width: Float,
     val height: Float,
     val analysisScale: Float,
-)
+) : Serializable
 
 /**
  * Thread-safe owner of the MuPDF document. MuPDF's JNI objects are not
  * thread-safe, so every document/page call is serialized through [mutex].
  * Rendered page bitmaps are cached in a byte-bounded LRU under the same lock.
  */
-class PdfPageSource(private val path: String) : Closeable {
+class PdfPageSource(private val path: String) : PageBitmapSource {
 
     private val doc: Document = Document.openDocument(path)
     val pageCount: Int = doc.countPages()
@@ -87,7 +88,7 @@ class PdfPageSource(private val path: String) : Closeable {
         mutex.withLock { extractBlocking(pageIndex) }
     }
 
-    suspend fun renderPage(pageIndex: Int, scale: Float): Bitmap = withContext(Dispatchers.IO) {
+    override suspend fun renderPage(pageIndex: Int, scale: Float): Bitmap = withContext(Dispatchers.IO) {
         mutex.withLock { renderDisplayCached(pageIndex, scale) }
     }
 
@@ -97,7 +98,7 @@ class PdfPageSource(private val path: String) : Closeable {
     }
 
     /** Render a candidate preprocessing configuration without changing this source's active settings. */
-    suspend fun renderPreview(
+    override suspend fun renderPreview(
         pageIndex: Int,
         scale: Float,
         settings: PagePreprocessSettings,
@@ -108,7 +109,7 @@ class PdfPageSource(private val path: String) : Closeable {
         }
     }
 
-    suspend fun cropPage(pageIndex: Int, bbox: RectF, scale: Float, pageWidth: Float, pageHeight: Float): Bitmap =
+    override suspend fun cropPage(pageIndex: Int, bbox: RectF, scale: Float, pageWidth: Float, pageHeight: Float): Bitmap =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val page = renderDisplayCached(pageIndex, scale)

@@ -23,7 +23,73 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23）：页码跳转、样例替换、页面预处理
+## 最新结果（2026-12-23 第二轮）：预览跳转、旋转校正、本地处理缓存
+
+环境同上：`repdf_api35` 可见窗口模拟器，Android 15/API 35。真机仍未连接，本轮全部结果均来自模拟器。
+
+### 1. 预处理预览号码跳转
+
+- `PreprocessScreen` 顶部预览条由 `上一页 / 第N页 / 下一页` 增加“跳转”；点击弹出与阅读页共用的 `PageJumpDialog`，
+  只接受 1..总页数，确认后把 `previewPage` 设为输入值，防抖预览随后加载该页。
+- 手工验证：第1页点“跳转”，把默认1改成2后确认，预览头变“第 2 / 2 页”，画面变为新扫描第2页；上一页按钮此时灰掉。
+- 截图：`build/feature-preprocess-preview-jump.png`、`build/feature-preprocess-preview-page2.png`。
+
+### 2. 每段范围的旋转校正（关闭 / 自动 / 手动，±45°）
+
+- 模型：`RotationCorrectionMode {OFF,AUTO,MANUAL}` + `RotationCorrection(mode,manualDegrees)`；
+  `PageRangeRule.rotation` 在首次匹配的规则随 `PageProcessPlan.rotation` 下传。`isActive` 手动须角度绝对值≥0.05°，
+  自动总是启用；仅旋转（0边距、无二值化）也会让 `changesImage=true` 走处理管线。手动夹到 -45..+45°。
+- 手动：UI滑块 -45..+45、整数步；正角度=顺时针，负角度=逆时针。实测选“手动”后拖到+9°，摘要
+  “命中规则 1 · 手动旋转 +9°”，预览明显顺时针倾斜+白底扩画布；截图 `build/feature-preprocess-manual-angle.png`、
+  `build/feature-preprocess-manual-preview.png`。
+- 自动：`core/SkewEstimator.kt` 纯 JVM。用 Otsu 阈值选暗墨点，按面积下采样（目标约15万采样点），
+  将暗点按候选角做水平投影，以桶计数平方和衡量行对齐；先 -45..+45 每1°粗搜，再在最佳±1.25°内0.25°/0.05°细化；
+  返回需顺时针旋转的带符号校正。|angle|<0.12° 或比0°得分改善≤1%则判0。实测预览真实扫描正立第2页日志
+  `auto deskew page=1: 0.00 deg`、摘要“命中规则 1 · 自动旋转”；改为手动可绕开估计偏差。
+- 位图：`PageImageProcessor.apply` 顺序 **旋转→裁切→二值化**。旋转使用 `Canvas+Matrix` 围绕中心，新白底画布为
+  `ceil(|w cos|+|h sin|) × ceil(|w sin|+|h cos|)`，保留四角（外露白角），后续裁切百分比以旋转后的画布宽高计算。
+  修正了上一轮“先裁切后二值化、按原页宽高百分比”的说明；无旋转时与原行为相同。UI顶部说明、规则标签已更新。
+- 自动化：
+  - 核心新增3测试：规则优先携带手动/自动设置与范围归一化；正立合成页估计约0°；合成顺时针+8°/逆时针-6°
+    栅格分别估计 -8°/+6°（±1.2°容差）。合计 core **45 通过**。
+  - 设备 `manualRotationExpandsCanvasAndAutoEstimatorFindsSignedTilt`：手工30×20图旋转45°得36×36白角；
+    用 Android Canvas 将文字块实际倾斜+8°，估计 **-8.10°**（需反向回正），再走 `PageImageProcessor` 自动模式输出扩大；
+  - `manualRotationIsAppliedBeforeOcrThroughTheRealReaderSession`：真实新扫描两页规则手动5°无裁切，处理后页尺寸
+    等于由原始渲染按公式计算的扩大尺寸，OCR 两页行非空，`renderPage` 同尺寸。全部8项设备测试通过。
+- 截图：`build/feature-preprocess-rotation-controls.png`、`build/feature-preprocess-auto-preview.png`。
+
+### 3. 本机处理缓存与缓存列表页
+
+- 持久目录：`filesDir/repdf_cache/<sha256(源PDF)>/`，包含 `source.pdf`（原PDF副本）、`pages/page_NNNN.png`
+  （按该页 meta.analysisScale 渲染的生效位图，含预处理的旋转/裁切/二值化）、`analysis.bin`（Java对象序列化：
+  ReflowDocument、DocumentLayout、PageContent、PageMeta、实际 PagePreprocessSettings）、`meta.json`
+  （格式版本、标题、页数、时间、大小、处理方式摘要）。所有核心模型、RectF、PageMeta、预处理设置实现 Serializable。
+- 正常分析成功后 `ReaderViewModel.load` 在标记可读前调用 `DocumentCache.save`（失败只记 `RepdfCache` 警告不影响阅读）。
+  先写 `.tmp-UUID` 暂存目录（含源PDF、每页PNG、payload、meta），再在互斥区改名发布；同一 SHA-256 已有目录先改名备份，
+  新目录发布成功才删除备份（重新处理失败不破坏旧缓存）。相同源PDF只占一条。
+- 列表页：首页原“打开 PDF”下新增 `缓存列表（N）` 按钮，独立 `CacheListScreen` 显示空态或每项：
+  标题、页数、处理日期时间、源文件大小、处理方式、缓存大小；每条有“打开缓存 / 重新处理 / 清除缓存”。
+  截图 `build/feature-home-cachelist-button.png`、`build/feature-cache-list.png`、`build/feature-cache-reprocessed.png`。
+- 打开缓存：`ReaderViewModel.loadFromCache` → `DocumentCache.load` → `CachedPageSource`（PNG + LRU），
+  `CropLoader` 改为依赖 `PageBitmapSource` 接口（live MuPDF 与缓存页共用）；预览新参数时 `CachedPageSource.renderPreview`
+  才按需打开缓存里的 source.pdf 原始页。手动实测点“打开缓存”后约3.6秒（含 uiautomator 轮询开销）出现阅读页，
+  打开后 logcat 没有新的 `RepdfOcr: page`；阅读页正常、调试图层框/裁切块正常（`build/feature-cache-open-reader.png`、
+  `build/feature-cache-debug.png`）。重新处理：实测约11秒后重新显示，logcat 有新的两页 OCR，列表时间从11:42更新11:44，
+  仍为同一个源目录/一项。清除缓存：实测该目录被删除、列表显示“还没有处理缓存”；其他条目逻辑为仅按id删除。
+  自动化 `DocumentCacheTest`：真实新扫描带裁切+二值化分析→保存→关闭live session→加载并逐项 assertEquals
+  （document items/blocks、layout、pageContents、pageMetas、preprocess）→缓存页/裁切可用→删除后 list无id/load为null/目录不存在。
+  首次处理到可读约9–14秒（包含OCR、模型、渲染、写缓存），远大于缓存打开。
+
+### 4. 最终测试结果
+
+- `:core:test`：**45 / 45** 通过。
+- `:app:testDebugUnitTest`：**2 / 2** 通过。
+- `:app:connectedDebugAndroidTest --offline`：**8 / 8** 通过（`tests=8 failures=0 errors=0 skipped=0`，121.529秒）：
+  `PipelineSmokeTest` 2、`ReflowQualityTest` 1、`PreprocessPipelineTest` 4、`DocumentCacheTest` 1。
+- 仍为 API35 模拟器验收；未做本轮真机复测。自动旋转为启发式（纯文字/空白/强表格线的偏差可切手动）；
+  缓存不持久化阅读字号/主题，只保存预处理设置；清除只删该缓存目录，应用私有源PDF副本在缓存目录内，所以清除后需重新选原文件。
+
+## 2026-12-23 第一轮结果：页码跳转、样例替换、页面预处理
 
 环境：`repdf_api35` 可见窗口模拟器，Android 15/API 35，WHPX。真机在前一轮已测，最新字形对齐修复尚待真机复跑。
 
@@ -44,13 +110,14 @@
   有不同范围/边距甚至零边距也不会覆盖。二值化独立全局：若没有裁切规则仍可全页二值化。`toPixelCrop` 由原渲染尺寸计算
   round 后的像素边界，并保证至少留下1×1区域。二值化 `luma <= threshold` 为黑；8-连通黑色分量像素数 **严格小于**
   minSpecklePixels 的清除，0/1 不过滤。
-- **真实位图处理**（`app/.../PageImageProcessor.kt` + `PdfPageSource`）：按页面解析 plan，先裁切再二值化；
+- **真实位图处理**（`app/.../PageImageProcessor.kt` + `PdfPageSource`）：按页面解析 plan，第一轮为裁切再二值化
+  （第二轮已扩展为先旋转校正→裁切→二值化，见上）；
   处理后页面作为光栅 SCANNED 走 OCR + 版面模型（不再使用原 PDF 文本层）。`PdfPageSource` 的显示缓存按 plan 缓存处理图像，
   `cropPage/renderPreview` 与 OCR/布局使用同一处理结果；预览绕过当前生效配置对原页重新应用草稿。
 - **预处理设置界面**（`Aa 设置 → 页面预处理`）：全屏页面显示实时预览（上一页/下一页，当前规则摘要），可添加/删除多条规则，
   ± 调起止页，选择全部/奇数页/偶数页，四条边距滑块；下方二值化开关/阈值滑块(0..255，默认200)/最小污点滑块(0..200，默认4)，
-  底部“取消 / 应用并重新解析”。参数变化后140ms防抖刷新预览；预览/最终共用处理器。规则与二值化只保存在当前
-  阅读 ViewModel，不持久化到磁盘。
+  底部“取消 / 应用并重新解析”。参数变化后140ms防抖刷新预览；预览/最终共用处理器。第一轮只保存在当前
+  阅读 ViewModel；第二轮已新增旋转选项、预览页跳转，并把应用后的设置随结果持久化到本地缓存。
 - **手工冒烟**：在新扫描件上 `Aa设置→页面预处理→添加页码范围→上边距约4%→启用二值化(默认200)`，预览从彩色/灰度原页变为
   裁去顶部的黑白页面；点“应用并重新解析”后 OCR 日志页0/1为39/34行，阅读页/调试图层均显示处理后的黑白内容（页1状态）。
   截图：`build/feature-preprocess-empty.png`、`build/feature-preprocess-rule.png`、

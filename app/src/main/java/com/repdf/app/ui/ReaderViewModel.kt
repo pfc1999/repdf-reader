@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.repdf.app.analysis.ReaderSession
+import com.repdf.app.cache.CachedPageSource
+import com.repdf.app.cache.DocumentCache
 import com.repdf.app.pdf.PageMeta
 import com.repdf.app.render.CropLoader
 import com.repdf.core.DocumentLayout
@@ -60,19 +62,61 @@ class ReaderViewModel(
     application: Application,
     private val path: String,
     val documentTitle: String,
+    private val cachedEntryId: String? = null,
+    initialPreprocess: PagePreprocessSettings? = null,
 ) : AndroidViewModel(application) {
 
-    private val _state = MutableStateFlow(ReaderUiState())
+    private val _state = MutableStateFlow(
+        ReaderUiState(settings = ReaderSettings(preprocess = initialPreprocess ?: PagePreprocessSettings())),
+    )
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
     private var session: ReaderSession? = null
+    private var cachedSource: CachedPageSource? = null
     private var loadJob: Job? = null
 
     var cropLoader: CropLoader? = null
         private set
 
     init {
-        load()
+        if (cachedEntryId != null) loadFromCache(cachedEntryId) else load()
+    }
+
+    /** Restore the saved analysis directly; no OCR or layout-model inference runs here. */
+    private fun loadFromCache(entryId: String) {
+        loadJob?.cancel()
+        closeSession()
+        val currentSettings = _state.value.settings
+        _state.value = ReaderUiState(settings = currentSettings)
+        loadJob = viewModelScope.launch {
+            try {
+                val cached = withContext(Dispatchers.IO) { DocumentCache.load(getApplication(), entryId) }
+                if (cached == null) {
+                    _state.update { it.copy(loading = false, error = "缓存不存在或已失效，请返回后重新处理") }
+                    return@launch
+                }
+                cachedSource = cached.source
+                val loader = withContext(Dispatchers.Default) { CropLoader(cached.source, cached.pageMetas) }
+                cropLoader = loader
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        document = cached.document,
+                        layout = cached.layout,
+                        pageContents = cached.pageContents,
+                        pageMetas = cached.pageMetas,
+                        donePages = cached.pageMetas.size,
+                        totalPages = cached.pageMetas.size,
+                        settings = currentSettings.copy(preprocess = cached.preprocess),
+                        error = null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                _state.update { it.copy(loading = false, error = t.message ?: t.javaClass.simpleName) }
+            }
+        }
     }
 
     fun load() {
@@ -96,6 +140,21 @@ class ReaderViewModel(
                 }
                 val loader = withContext(Dispatchers.Default) {
                     CropLoader(source, result.pageMetas)
+                }
+                _state.update { it.copy(stage = "写入本地缓存") }
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    try {
+                        DocumentCache.save(
+                            context = getApplication(),
+                            sourcePath = path,
+                            title = documentTitle,
+                            preprocess = currentSettings.preprocess,
+                            result = result,
+                            source = source,
+                        )
+                    } catch (_: Throwable) {
+                        // A cache failure must never make a readable document unusable.
+                    }
                 }
                 cropLoader = loader
                 _state.update {
@@ -131,7 +190,7 @@ class ReaderViewModel(
 
     /** Preview uses the original render plus the same bitmap processor as the actual pipeline. */
     suspend fun previewProcessed(pageIndex: Int, settings: PagePreprocessSettings): ImageBitmap? {
-        val source = session?.currentPageSource ?: return null
+        val source = session?.currentPageSource ?: cachedSource ?: return null
         val meta = _state.value.pageMetas.getOrNull(pageIndex) ?: return null
         return try {
             withContext(Dispatchers.Default) {
@@ -162,6 +221,11 @@ class ReaderViewModel(
 
     private fun closeSession() {
         cropLoader = null
+        try {
+            cachedSource?.close()
+        } catch (_: Exception) {
+        }
+        cachedSource = null
         try {
             session?.close()
         } catch (_: Exception) {

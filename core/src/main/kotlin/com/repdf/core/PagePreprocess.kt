@@ -2,7 +2,9 @@ package com.repdf.core
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import java.io.Serializable
 
 /** Which page numbers of a range a crop rule applies to (page numbers are 1-based). */
 enum class PageScope { ALL, ODD, EVEN }
@@ -13,7 +15,30 @@ data class CropMargins(
     val bottomPercent: Int = 0,
     val leftPercent: Int = 0,
     val rightPercent: Int = 0,
-)
+) : Serializable
+
+enum class RotationCorrectionMode { OFF, AUTO, MANUAL }
+
+/**
+ * Page deskew settings attached to a crop range. Positive manual degrees
+ * rotate clockwise (Android Canvas convention); AUTO estimates the correction
+ * needed inside -45..45 degrees.
+ */
+data class RotationCorrection(
+    val mode: RotationCorrectionMode = RotationCorrectionMode.OFF,
+    val manualDegrees: Float = 0f,
+) : Serializable {
+    val normalizedManualDegrees: Float
+        get() = manualDegrees.coerceIn(-MAX_ANGLE, MAX_ANGLE)
+
+    val isActive: Boolean
+        get() = mode == RotationCorrectionMode.AUTO ||
+            (mode == RotationCorrectionMode.MANUAL && abs(normalizedManualDegrees) >= 0.05f)
+
+    companion object {
+        const val MAX_ANGLE = 45f
+    }
+}
 
 data class PageRangeRule(
     val id: Long,
@@ -21,7 +46,8 @@ data class PageRangeRule(
     val endPage: Int,
     val scope: PageScope = PageScope.ALL,
     val margins: CropMargins = CropMargins(),
-) {
+    val rotation: RotationCorrection = RotationCorrection(),
+) : Serializable {
     fun matches(pageNumber: Int): Boolean {
         if (pageNumber < min(startPage, endPage) || pageNumber > max(startPage, endPage)) return false
         return when (scope) {
@@ -38,12 +64,12 @@ data class BinarizationConfig(
     val threshold: Int = 200,
     /** Ink components with fewer pixels than this are cleared as isolated speckles. */
     val minSpecklePixels: Int = 4,
-)
+) : Serializable
 
 data class PagePreprocessSettings(
     val rules: List<PageRangeRule> = emptyList(),
     val binarization: BinarizationConfig = BinarizationConfig(),
-)
+) : Serializable
 
 /** Resolved settings for one page after first-matching-rule precedence. */
 data class PageProcessPlan(
@@ -52,13 +78,14 @@ data class PageProcessPlan(
     val binarize: Boolean,
     val threshold: Int,
     val minSpecklePixels: Int,
+    val rotation: RotationCorrection = RotationCorrection(),
 ) {
     val hasCrop: Boolean
         get() = margins.topPercent > 0 || margins.bottomPercent > 0 ||
             margins.leftPercent > 0 || margins.rightPercent > 0
 
     val changesImage: Boolean
-        get() = hasCrop || binarize
+        get() = hasCrop || binarize || rotation.isActive
 }
 
 /**
@@ -77,6 +104,7 @@ fun PagePreprocessSettings.planFor(pageNumber: Int): PageProcessPlan? {
         binarize = bin.enabled,
         threshold = bin.threshold.coerceIn(0, 255),
         minSpecklePixels = bin.minSpecklePixels.coerceAtLeast(0),
+        rotation = rule?.rotation ?: RotationCorrection(),
     )
 }
 

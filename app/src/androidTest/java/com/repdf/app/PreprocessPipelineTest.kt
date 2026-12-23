@@ -2,6 +2,9 @@ package com.repdf.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.repdf.app.analysis.ReaderSession
@@ -12,12 +15,18 @@ import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.PageProcessPlan
 import com.repdf.core.PageRangeRule
 import com.repdf.core.PageScope
+import com.repdf.core.RotationCorrection
+import com.repdf.core.RotationCorrectionMode
+import com.repdf.core.SkewEstimator
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
 class PreprocessPipelineTest {
@@ -62,6 +71,70 @@ class PreprocessPipelineTest {
         } finally {
             processed.recycle()
             raw.recycle()
+        }
+    }
+
+    @Test
+    fun manualRotationExpandsCanvasAndAutoEstimatorFindsSignedTilt() {
+        val upright = Bitmap.createBitmap(140, 120, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(upright)
+        canvas.drawColor(Color.WHITE)
+        val ink = Paint().apply { color = Color.rgb(30, 30, 30) }
+        // Word-like horizontal rows.
+        for (row in 0..4) {
+            val top = (18 + row * 18).toFloat()
+            for (word in 0..3) {
+                canvas.drawRect(12f + word * 32f, top, 12f + word * 32f + 24f, top + 8f, ink)
+            }
+        }
+        val manualRaw = Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888)
+        manualRaw.eraseColor(Color.WHITE)
+        val manualPlan = PageProcessPlan(
+            ruleId = 1, margins = CropMargins(), binarize = false, threshold = 200,
+            minSpecklePixels = 4,
+            rotation = RotationCorrection(RotationCorrectionMode.MANUAL, 45f),
+        )
+        val rotatedManual = PageImageProcessor.apply(manualRaw, manualPlan)
+        try {
+            assertEquals(36, rotatedManual.width)
+            assertEquals(36, rotatedManual.height)
+            assertEquals(Color.WHITE, rotatedManual.getPixel(0, 0))
+        } finally {
+            rotatedManual.recycle()
+            manualRaw.recycle()
+        }
+
+        // Physically rotate the raster clockwise by +8°. Correction must be -8°.
+        val tilted = Bitmap.createBitmap(180, 180, Bitmap.Config.ARGB_8888)
+        val tiltCanvas = Canvas(tilted)
+        tiltCanvas.drawColor(Color.WHITE)
+        tiltCanvas.rotate(8f, 90f, 90f)
+        tiltCanvas.drawBitmap(upright, 20f, 30f, Paint(Paint.FILTER_BITMAP_FLAG))
+        try {
+            val pixels = IntArray(tilted.width * tilted.height)
+            tilted.getPixels(pixels, 0, tilted.width, 0, 0, tilted.width, tilted.height)
+            val luma = IntArray(pixels.size) {
+                val c = pixels[it]
+                (((c shr 16) and 255) * 299 + ((c shr 8) and 255) * 587 + (c and 255) * 114) / 1000
+            }
+            val estimated = SkewEstimator.estimate(luma, tilted.width, tilted.height)
+            assertEquals("clockwise raster needs negative correction", -8f, estimated, 1.5f)
+            val auto = PageImageProcessor.apply(
+                tilted,
+                PageProcessPlan(
+                    ruleId = 2, margins = CropMargins(), binarize = false, threshold = 200,
+                    minSpecklePixels = 4,
+                    rotation = RotationCorrection(RotationCorrectionMode.AUTO),
+                ),
+            )
+            try {
+                assertTrue("auto rotation changed the page", auto.width > tilted.width)
+            } finally {
+                if (auto !== tilted) auto.recycle()
+            }
+        } finally {
+            tilted.recycle()
+            upright.recycle()
         }
     }
 
@@ -129,6 +202,48 @@ class PreprocessPipelineTest {
             )
         } finally {
             session.close()
+        }
+    }
+
+    @Test
+    fun manualRotationIsAppliedBeforeOcrThroughTheRealReaderSession() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.cacheDir, "preprocess_rotated_scan2.pdf")
+        context.assets.open("samples/low_quality_scan.pdf").use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+        }
+        val settings = PagePreprocessSettings(
+            rules = listOf(
+                PageRangeRule(
+                    id = 21, startPage = 1, endPage = 2, scope = PageScope.ALL,
+                    margins = CropMargins(),
+                    rotation = RotationCorrection(RotationCorrectionMode.MANUAL, 5f),
+                ),
+            ),
+        )
+        val session = ReaderSession(context)
+        try {
+            val result = session.analyze(file.absolutePath, settings) { _, _, _ -> }
+            val source = session.currentPageSource!!
+            val page = result.pageMetas[0]
+            val raw = source.renderPreview(0, page.analysisScale, PagePreprocessSettings())
+            val radians = Math.toRadians(5.0)
+            val expectedW = ceil(raw.width * cos(radians) + raw.height * sin(radians)).toInt()
+            val expectedH = ceil(raw.width * sin(radians) + raw.height * cos(radians)).toInt()
+            try {
+                assertTrue("rotated page must be wider than its upright render", page.width > raw.width / page.analysisScale)
+                assertEquals(expectedW.toFloat(), page.width * page.analysisScale, 1.5f)
+                assertEquals(expectedH.toFloat(), page.height * page.analysisScale, 1.5f)
+                assertTrue("rotated pages still produce OCR lines", result.pageContents.all { it.lines.isNotEmpty() })
+                val rendered = source.renderPage(0, page.analysisScale)
+                assertEquals(expectedW, rendered.width)
+                assertEquals(expectedH, rendered.height)
+            } finally {
+                raw.recycle()
+            }
+        } finally {
+            session.close()
+            file.delete()
         }
     }
 

@@ -20,6 +20,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +35,8 @@ import androidx.compose.ui.unit.sp
 fun HomeScreen(
     busy: Boolean,
     error: String?,
+    cachedCount: Int,
+    onOpenCacheList: () -> Unit,
     onOpenUri: (Uri) -> Unit,
     onOpenSample: (String) -> Unit,
 ) {
@@ -79,6 +82,17 @@ fun HomeScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 10.dp),
             )
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onOpenCacheList,
+            enabled = !busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text("缓存列表（$cachedCount）", fontSize = 15.sp)
         }
         Spacer(Modifier.height(30.dp))
         Text("示例文档", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink)

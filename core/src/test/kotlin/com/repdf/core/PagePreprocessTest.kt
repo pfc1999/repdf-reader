@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class PagePreprocessTest {
 
@@ -109,5 +112,71 @@ class PagePreprocessTest {
         assertEquals(0, dropBelowThree.count { it })
         val noSpeckleFilter = BinaryFilter.inkMask(luma, 3, 3, threshold = 128, minSpecklePixels = 1)
         assertArrayEquals(BooleanArray(9) { it == 0 || it == 4 }, noSpeckleFilter)
+    }
+
+    @Test
+    fun `rotation settings come from the winning rule within plus minus 45 degrees`() {
+        val first = PageRangeRule(
+            id = 1, startPage = 1, endPage = 2, scope = PageScope.ODD,
+            rotation = RotationCorrection(RotationCorrectionMode.MANUAL, 12.5f),
+        )
+        val second = PageRangeRule(
+            id = 2, startPage = 1, endPage = 2,
+            rotation = RotationCorrection(RotationCorrectionMode.AUTO, manualDegrees = 45f),
+        )
+        val settings = PagePreprocessSettings(rules = listOf(first, second))
+        assertEquals(RotationCorrectionMode.MANUAL, settings.planFor(1)?.rotation?.mode)
+        assertEquals(12.5f, settings.planFor(1)?.rotation?.manualDegrees)
+        assertEquals(RotationCorrectionMode.AUTO, settings.planFor(2)?.rotation?.mode)
+        assertTrue(settings.planFor(2)!!.changesImage)
+        assertFalse(RotationCorrection(manualDegrees = 50f).normalizedManualDegrees > 45f)
+        assertEquals(-45f, RotationCorrection(manualDegrees = -60f).normalizedManualDegrees)
+        assertFalse(RotationCorrection(RotationCorrectionMode.MANUAL, 0f).isActive)
+        assertTrue(RotationCorrection(RotationCorrectionMode.MANUAL, -0.2f).isActive)
+        assertNull(PagePreprocessSettings().planFor(1))
+    }
+
+    @Test
+    fun `skew estimator leaves upright page at zero`() {
+        val page = syntheticTextPage(angle = 0f)
+        assertEquals(0f, SkewEstimator.estimate(page.luma, page.width, page.height), 0.3f)
+    }
+
+    @Test
+    fun `skew estimator returns signed correction for clockwise and counterclockwise tilt`() {
+        val clockwise = syntheticTextPage(angle = 8f)
+        val correction = SkewEstimator.estimate(clockwise.luma, clockwise.width, clockwise.height)
+        assertEquals(-8f, correction, 1.2f)
+        val counterClockwise = syntheticTextPage(angle = -6f)
+        val opposite = SkewEstimator.estimate(counterClockwise.luma, counterClockwise.width, counterClockwise.height)
+        assertEquals(6f, opposite, 1.2f)
+        assertTrue(SkewEstimator.estimate(clockwise.luma.take(100).toIntArray(), 10, 10) == 0f)
+    }
+
+    private data class SyntheticPage(val luma: IntArray, val width: Int, val height: Int)
+
+    /**
+     * Draws rows of word-like dark blocks then rotates the raster clockwise by
+     * [angle] degrees using an inverse mapping. A correction of -angle should
+     * make baselines horizontal again.
+     */
+    private fun syntheticTextPage(angle: Float, width: Int = 300, height: Int = 220): SyntheticPage {
+        val luma = IntArray(width * height) { 235 }
+        val s = sin(Math.toRadians(angle.toDouble())).toFloat()
+        val c = cos(Math.toRadians(angle.toDouble())).toFloat()
+        for (y in 0 until height) for (x in 0 until width) {
+            val dx = x - width / 2f
+            val dy = y - height / 2f
+            // Inverse of clockwise forward rotation: source coords of this pixel.
+            val sx = (c * dx + s * dy + width / 2f).roundToInt()
+            val sy = (-s * dx + c * dy + height / 2f).roundToInt()
+            if (sx !in 12 until width - 12 || sy !in 0 until height) continue
+            val textRow = sy % 26
+            val inGlyphRow = textRow in 5..16
+            val columnBlock = (sx - 12) % 46
+            val inWord = sx in 12 until width - 12 && columnBlock < 32
+            if (inGlyphRow && inWord && (sx / 3 + textRow) % 4 != 0) luma[y * width + x] = 25
+        }
+        return SyntheticPage(luma, width, height)
     }
 }

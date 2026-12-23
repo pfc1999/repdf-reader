@@ -2,6 +2,7 @@ package com.repdf.core
 
 import kotlin.math.max
 import kotlin.math.min
+import java.io.Serializable
 
 /**
  * Axis-aligned rectangle in source-page coordinates (PDF points, origin top-left).
@@ -13,7 +14,7 @@ data class RectF(
     val top: Float,
     val right: Float,
     val bottom: Float,
-) {
+) : Serializable {
     val width: Float get() = max(0f, right - left)
     val height: Float get() = max(0f, bottom - top)
     val area: Float get() = width * height
@@ -82,7 +83,7 @@ data class LayoutHint(
     val type: LayoutHintType,
     val bbox: RectF,
     val score: Float = 1f,
-)
+) : Serializable
 
 data class TextStyle(
     val fontName: String = "",
@@ -90,13 +91,13 @@ data class TextStyle(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val monospace: Boolean = false,
-)
+) : Serializable
 
 data class SourceRun(
     val text: String,
     val bbox: RectF,
     val style: TextStyle,
-)
+) : Serializable
 
 /**
  * A word-level box. On native pages these come from PDF text extraction; on
@@ -114,7 +115,7 @@ data class SourceElement(
     val spaceBefore: Boolean? = null,
     /** True when the provider already produced final, indivisible reflow units. */
     val preSplit: Boolean = false,
-)
+) : Serializable
 
 data class SourceLine(
     val text: String,
@@ -127,7 +128,7 @@ data class SourceLine(
     val italic: Boolean = false,
     val isVertical: Boolean = false,
     val sourceOrder: Int = 0,
-)
+) : Serializable
 
 enum class SourceObjectKind { IMAGE, VECTOR }
 
@@ -137,7 +138,7 @@ data class SourceObject(
     val bbox: RectF,
     val kind: SourceObjectKind = SourceObjectKind.IMAGE,
     val role: SourceObjectRole = SourceObjectRole.FIGURE,
-)
+) : Serializable
 
 data class PageContent(
     val pageIndex: Int,
@@ -148,7 +149,7 @@ data class PageContent(
     val objects: List<SourceObject> = emptyList(),
     val charCount: Int = lines.sumOf { it.text.length },
     val layoutHints: List<LayoutHint> = emptyList(),
-)
+) : Serializable
 
 // ---------------------------------------------------------------------------
 // Layout analysis model
@@ -169,7 +170,7 @@ data class SourceToken(
     val isWhitespace: Boolean = false,
     val isImage: Boolean = false,
     val canBreakBefore: Boolean = true,
-)
+) : Serializable
 
 data class LayoutBlock(
     val id: String,
@@ -192,14 +193,14 @@ data class LayoutBlock(
     val groupId: Int? = null,
     val keepWithNext: Boolean = false,
     val lastLineFillRatio: Float = 1f,
-)
+) : Serializable
 
 data class ExcludedLine(
     val lineIndex: Int,
     val reason: String,
     val text: String,
     val bbox: RectF,
-)
+) : Serializable
 
 data class PageLayout(
     val pageIndex: Int,
@@ -210,20 +211,20 @@ data class PageLayout(
     val excludedLines: List<ExcludedLine> = emptyList(),
     val figureRegions: List<RectF> = emptyList(),
     val bodyFontSize: Float = 0f,
-)
+) : Serializable
 
 data class KeepGroup(
     val id: Int,
     val blockIds: List<String>,
     val reason: String,
     val contiguous: Boolean,
-)
+) : Serializable
 
 data class DocumentLayout(
     val pages: List<PageLayout>,
     val blocks: List<LayoutBlock>,
     val groups: List<KeepGroup>,
-)
+) : Serializable
 
 // ---------------------------------------------------------------------------
 // Reflow model (consumed by the UI layer)
@@ -237,7 +238,7 @@ data class NativeRun(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val monospace: Boolean = false,
-)
+) : Serializable
 
 data class OcrToken(
     val text: String,
@@ -249,9 +250,9 @@ data class OcrToken(
     val isWhitespace: Boolean = false,
     val isImage: Boolean = false,
     val canBreakBefore: Boolean = true,
-)
+) : Serializable
 
-sealed interface ReflowContent
+sealed interface ReflowContent : Serializable
 
 data class NativeBlockContent(
     val text: String,
@@ -284,17 +285,17 @@ data class ReflowBlock(
     val spaceBeforeEm: Float = 0f,
     val spaceAfterEm: Float = 0f,
     val lastLineFillRatio: Float = 1f,
-)
+) : Serializable
 
 data class ReflowItem(
     val id: String,
     val blocks: List<ReflowBlock>,
     val keepTogether: Boolean,
-)
+) : Serializable
 
 data class ReflowDocument(
     val items: List<ReflowItem>,
     val blocks: List<ReflowBlock>,
     val groups: List<KeepGroup>,
     val pageCount: Int,
-)
+) : Serializable

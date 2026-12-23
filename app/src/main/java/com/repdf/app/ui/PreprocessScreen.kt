@@ -56,6 +56,8 @@ import com.repdf.core.PageProcessPlan
 import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.PageRangeRule
 import com.repdf.core.PageScope
+import com.repdf.core.RotationCorrection
+import com.repdf.core.RotationCorrectionMode
 import com.repdf.core.planFor
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -86,6 +88,7 @@ fun PreprocessScreen(
             (initialSettings.rules.firstOrNull()?.let { it.startPage.coerceIn(1, total) } ?: 1),
         )
     }
+    var showPreviewJump by remember { mutableStateOf(false) }
     BackHandler(onBack = onCancel)
 
     val previewState by produceState<Pair<Boolean, ImageBitmap?>>(
@@ -142,6 +145,7 @@ fun PreprocessScreen(
                 plan = selectedPlan,
                 ruleOrdinal = selectedRuleIndex + 1,
                 onPageChange = { previewPage = it.coerceIn(1, total) },
+                onRequestJump = { showPreviewJump = true },
             )
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -150,7 +154,7 @@ fun PreprocessScreen(
             ) {
                 item {
                     Text(
-                        "规则按添加顺序匹配；同一页被多个范围覆盖时，以先添加的规则为准。边距按原页面宽高的百分比计算，先裁切，再二值化。",
+                        "规则按添加顺序匹配；同一页被多个范围覆盖时，以先添加的规则为准。每页先做旋转校正，再按旋转后页面宽高的百分比裁切，最后二值化。",
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = preprocessMuted,
@@ -202,6 +206,17 @@ fun PreprocessScreen(
             }
         }
     }
+    if (showPreviewJump) {
+        PageJumpDialog(
+            totalPages = total,
+            initialPage = previewPage,
+            onDismiss = { showPreviewJump = false },
+            onJump = { requested ->
+                previewPage = requested.coerceIn(1, total)
+                showPreviewJump = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -213,6 +228,7 @@ private fun PreviewPanel(
     plan: PageProcessPlan?,
     ruleOrdinal: Int,
     onPageChange: (Int) -> Unit,
+    onRequestJump: () -> Unit,
 ) {
     val dark = Color(0xFF202020)
     Column(
@@ -223,8 +239,6 @@ private fun PreviewPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Text("处理预览", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.width(14.dp))
             TextButton(
                 onClick = { onPageChange(page - 1) },
                 enabled = page > 1,
@@ -242,6 +256,11 @@ private fun PreviewPanel(
                     disabledContentColor = Color(0xFF666666),
                 ),
             ) { Text("下一页", fontSize = 12.sp) }
+            TextButton(
+                onClick = onRequestJump,
+                contentPadding = PaddingValues(horizontal = 6.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+            ) { Text("跳转", fontSize = 12.sp) }
         }
         Box(
             modifier = Modifier
@@ -261,12 +280,24 @@ private fun PreviewPanel(
                 else -> Text("无法生成预览", color = Color(0xFFBDBDBD), fontSize = 13.sp)
             }
         }
-        val summary = when {
-            plan == null || !plan.changesImage -> "未应用任何处理"
-            plan.ruleId != null && plan.hasCrop && plan.binarize -> "命中规则 $ruleOrdinal · 裁切 + 二值化"
-            plan.ruleId != null && plan.hasCrop -> "命中规则 $ruleOrdinal · 仅裁切"
-            plan.ruleId != null && plan.binarize -> "命中规则 $ruleOrdinal · 仅二值化"
-            else -> "全部页面 · 仅二值化"
+        val parts = ArrayList<String>()
+        if (plan?.hasCrop == true) parts.add("裁切")
+        if (plan?.rotation?.isActive == true) {
+            parts.add(
+                if (plan.rotation.mode == RotationCorrectionMode.MANUAL) {
+                    val degrees = plan.rotation.normalizedManualDegrees.roundToInt()
+                    "手动旋转 ${if (degrees > 0) "+" else ""}${degrees}°"
+                } else {
+                    "自动旋转"
+                },
+            )
+        }
+        if (plan?.binarize == true) parts.add("二值化")
+        val summary = if (plan == null || !plan.changesImage || parts.isEmpty()) {
+            "未应用任何处理"
+        } else {
+            val prefix = if (plan.ruleId != null) "命中规则 $ruleOrdinal" else "全部页面"
+            "$prefix · ${parts.joinToString(" + ")}"
         }
         Text(
             summary,
@@ -345,7 +376,73 @@ private fun RuleCard(
                 }
             }
             Text(
-                "裁切边距（原页宽高百分比）",
+                "页面旋转校正（±45°内，先旋转后裁切）",
+                fontSize = 12.sp,
+                color = preprocessMuted,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                RotationCorrectionMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = rule.rotation.mode == mode,
+                        onClick = {
+                            onChange(rule.copy(rotation = rule.rotation.copy(mode = mode)))
+                        },
+                        label = {
+                            Text(
+                                when (mode) {
+                                    RotationCorrectionMode.OFF -> "关闭"
+                                    RotationCorrectionMode.AUTO -> "自动"
+                                    RotationCorrectionMode.MANUAL -> "手动"
+                                },
+                                fontSize = 12.sp,
+                            )
+                        },
+                    )
+                }
+            }
+            when (rule.rotation.mode) {
+                RotationCorrectionMode.AUTO -> Text(
+                    "自动分析页面文字行倾斜方向，校正 ±45° 内的旋转；预览会显示实际校正结果。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = preprocessMuted,
+                )
+                RotationCorrectionMode.MANUAL -> {
+                    val angle = rule.rotation.normalizedManualDegrees.roundToInt()
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("旋转角度", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text(
+                                if (angle > 0) "+${angle}°" else "${angle}°",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Slider(
+                            value = rule.rotation.normalizedManualDegrees,
+                            onValueChange = { value ->
+                                onChange(
+                                    rule.copy(
+                                        rotation = rule.rotation.copy(manualDegrees = value.roundToInt().toFloat()),
+                                    ),
+                                )
+                            },
+                            valueRange = -45f..45f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "范围 -45°～+45°；正角度顺时针旋转，负角度逆时针旋转。",
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = preprocessMuted,
+                        )
+                    }
+                }
+                RotationCorrectionMode.OFF -> Unit
+            }
+            Text(
+                "裁切边距（旋转后页面宽高百分比）",
                 fontSize = 12.sp,
                 color = preprocessMuted,
                 modifier = Modifier.padding(top = 2.dp),

@@ -4,6 +4,7 @@ import android.content.Context
 import com.repdf.app.layout.OnDeviceLayoutModel
 import com.repdf.app.ocr.OnDeviceOcr
 import com.repdf.app.pdf.PageMeta
+import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.app.pdf.PdfPageSource
 import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
@@ -42,7 +43,7 @@ class ReaderSession(private val context: Context) : Closeable {
     @Volatile
     private var closed = false
 
-    val currentPageSource: PdfPageSource? get() = pageSource
+    val currentPageSource: PageBitmapSource? get() = pageSource
 
     suspend fun analyze(
         path: String,

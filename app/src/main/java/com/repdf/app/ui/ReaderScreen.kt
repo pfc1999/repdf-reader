@@ -94,12 +94,21 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 @Composable
-fun ReaderRoute(path: String, title: String, onBack: () -> Unit) {
+fun ReaderRoute(
+    path: String,
+    title: String,
+    onBack: () -> Unit,
+    cachedEntryId: String? = null,
+    initialPreprocess: PagePreprocessSettings? = null,
+    sessionKey: String? = null,
+) {
     val application = LocalContext.current.applicationContext as Application
     val viewModel: ReaderViewModel = viewModel(
-        key = path,
+        key = sessionKey ?: "$path|${cachedEntryId.orEmpty()}|${initialPreprocess?.hashCode() ?: 0}",
         factory = viewModelFactory {
-            initializer { ReaderViewModel(application, path, title) }
+            initializer {
+                ReaderViewModel(application, path, title, cachedEntryId, initialPreprocess)
+            }
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
