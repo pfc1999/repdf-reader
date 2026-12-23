@@ -23,6 +23,50 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
+## 最新结果（2026-12-23）：页码跳转、样例替换、页面预处理
+
+环境：`repdf_api35` 可见窗口模拟器，Android 15/API 35，WHPX。真机在前一轮已测，最新字形对齐修复尚待真机复跑。
+
+实现与实测：
+
+- **页码跳转**：连续重排阅读页底部常驻“第 N / 总页数 页”与“跳转页码”；调试图层保留上一页/下一页并新增“跳转页码”。
+  对话框只接受 1..总页数，非法/空输入给出行内错误；重排视图用 `LazyListState.scrollToItem` 跳到首个覆盖目标页的 item，
+  当前页由首个可见 item 的页号实时计算。实测从页2跳到页1，底部变为“第1/2页”；调试图层输入2后标题变为
+  “调试图层 · 第2页”。截图：`build/feature-jump-dialog.png`、`build/feature-debug-overlay.png`、
+  `build/feature-debug-page2.png`。
+- **新低质量样例**：`samples/low_quality_scan.pdf` 与 `低质扫描件2.pdf` SHA-256 相同
+  （`728C79072D98FB7163A65CED72E0A0D9C7A05771F4B29A3243581B8C7501CE0A`），2 页、无文本层、595.276×841.89 pt。
+  模拟器日志 `pixel-split lines=38/35, fallback=0`；新内容布局结果 `blocks=12 items=12 kinds={FIGURE=9, HEADING=3}`，
+  所以旧的 `lowQualityScanPipeline` “至少一个 PARAGRAPH”断言不再适用并已移除；仍检查进度、每页 OCR 行非空、
+  SCANNED、crop token 与重排 item。新扫描件 OCR/全页版面本身并非本轮调参重点。截图：`build/new-scan-reader-final.png`。
+- **页面预处理模型**（`core/.../PagePreprocess.kt`）：规则包含 id、起止页（1-based、含端点）、scope（ALL/ODD/EVEN）、
+  CropMargins（上/下/左/右，整数百分比 0–40）；匹配时按规则添加顺序取第一条，所以重叠页以首次规则为准，后加规则即使
+  有不同范围/边距甚至零边距也不会覆盖。二值化独立全局：若没有裁切规则仍可全页二值化。`toPixelCrop` 由原渲染尺寸计算
+  round 后的像素边界，并保证至少留下1×1区域。二值化 `luma <= threshold` 为黑；8-连通黑色分量像素数 **严格小于**
+  minSpecklePixels 的清除，0/1 不过滤。
+- **真实位图处理**（`app/.../PageImageProcessor.kt` + `PdfPageSource`）：按页面解析 plan，先裁切再二值化；
+  处理后页面作为光栅 SCANNED 走 OCR + 版面模型（不再使用原 PDF 文本层）。`PdfPageSource` 的显示缓存按 plan 缓存处理图像，
+  `cropPage/renderPreview` 与 OCR/布局使用同一处理结果；预览绕过当前生效配置对原页重新应用草稿。
+- **预处理设置界面**（`Aa 设置 → 页面预处理`）：全屏页面显示实时预览（上一页/下一页，当前规则摘要），可添加/删除多条规则，
+  ± 调起止页，选择全部/奇数页/偶数页，四条边距滑块；下方二值化开关/阈值滑块(0..255，默认200)/最小污点滑块(0..200，默认4)，
+  底部“取消 / 应用并重新解析”。参数变化后140ms防抖刷新预览；预览/最终共用处理器。规则与二值化只保存在当前
+  阅读 ViewModel，不持久化到磁盘。
+- **手工冒烟**：在新扫描件上 `Aa设置→页面预处理→添加页码范围→上边距约4%→启用二值化(默认200)`，预览从彩色/灰度原页变为
+  裁去顶部的黑白页面；点“应用并重新解析”后 OCR 日志页0/1为39/34行，阅读页/调试图层均显示处理后的黑白内容（页1状态）。
+  截图：`build/feature-preprocess-empty.png`、`build/feature-preprocess-rule.png`、
+  `build/feature-preprocess-crop.png`、`build/feature-preprocess-crop-binary.png`、`build/feature-preprocess-applied.png`。
+- **自动化结果**：
+  - `:core:test`：**42 通过**（原35 + `PagePreprocessTest` 7：重叠先定义、奇偶范围、零边距优先、二值化全局、百分比裁切、阈值/8连通污点、strict面积）。
+  - `:app:testDebugUnitTest`：**2 通过**（真实粗体标题 runs 的字形 DP 对齐，含粘连 MV 与拆分 扑；干净1:1文本）。
+  - `:app:connectedDebugAndroidTest --offline`：**5/5 通过**（`tests=5 failures=0 errors=0 skipped=0`，107.89秒）：
+    原两项 `PipelineSmokeTest`、两项新增 `PreprocessPipelineTest`、原 `ReflowQualityTest`。`PreprocessPipelineTest` 验证：
+    20×10合成图裁切后16×8、仅保留9个3×3黑像素、1px污点清除、只输出黑白；真实新扫描件用两条奇偶优先规则
+    得到 page1=`476.0×673.4545`、page2=`595.2727×757.8182`（80%宽高 vs 原宽90%高，后加20%全范围规则被忽略），
+    二值化200后 OCR 行35/34、文档有重排 item、坐标均在处理页范围内、生效页只含黑白、preview与生效page不同但同源。
+
+限制/后续：预处理对已处理页面全部走光栅 OCR（原生文本页也会转扫描路径）；原 PDF 矢量图/图片的高级对象角色不再使用；
+参数未持久化；默认阈值200是对新样例预览观察的起始值，不同扫描件应通过滑块自调；小字号公式/上下标的 OCR 可能受二值化影响。
+
 ## 首轮设备端验收（2026-12-22 21:13）
 
 设备：`repdf_api35(AVD) - 15`，Android 15 / API 35，x86_64 AOSP `default` 镜像。
@@ -52,7 +96,7 @@
 - 测试报告：`app/build/reports/androidTests/connected/debug/index.html`；
   XML：`app/build/outputs/androidTest-results/connected/debug/TEST-repdf_api35(AVD) - 15-_app-.xml`。
 
-## 最新结果：`带表格公式.pdf` 逐字重排专项（2026-12-22 晚间）
+## 前一轮结果：`带表格公式.pdf` 逐字重排专项（2026-12-22 晚间）
 
 按用户要求暂不处理低质扫描件，集中修复另一份样例的阅读效果。首轮截图暴露的问题及根因：
 

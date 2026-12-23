@@ -1,0 +1,476 @@
+package com.repdf.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.repdf.core.BinarizationConfig
+import com.repdf.core.CropMargins
+import com.repdf.core.PageProcessPlan
+import com.repdf.core.PagePreprocessSettings
+import com.repdf.core.PageRangeRule
+import com.repdf.core.PageScope
+import com.repdf.core.planFor
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private val preprocessMuted = Color(0xFF6B5A45)
+
+/**
+ * Full-screen editor for per-page crop rules and optional binarization.
+ * The preview calls the same [com.repdf.app.render.PageImageProcessor] as the
+ * analyzer, so what is shown here is the bitmap that will be OCR'd.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PreprocessScreen(
+    initialSettings: PagePreprocessSettings,
+    pageCount: Int,
+    onCancel: () -> Unit,
+    onApply: (PagePreprocessSettings) -> Unit,
+    onPreview: suspend (Int, PagePreprocessSettings) -> ImageBitmap?,
+) {
+    val total = pageCount.coerceAtLeast(1)
+    var draft by remember { mutableStateOf(initialSettings) }
+    var nextRuleId by remember {
+        mutableStateOf((initialSettings.rules.maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
+    var previewPage by remember {
+        mutableStateOf(
+            (initialSettings.rules.firstOrNull()?.let { it.startPage.coerceIn(1, total) } ?: 1),
+        )
+    }
+    BackHandler(onBack = onCancel)
+
+    val previewState by produceState<Pair<Boolean, ImageBitmap?>>(
+        initialValue = false to null,
+        previewPage,
+        draft,
+    ) {
+        value = false to null
+        delay(140)
+        value = true to onPreview(previewPage - 1, draft)
+    }
+    val selectedPlan = remember(draft, previewPage) { draft.planFor(previewPage) }
+    val selectedRuleIndex = selectedPlan?.ruleId?.let { id -> draft.rules.indexOfFirst { it.id == id } } ?: -1
+
+    Scaffold(
+        containerColor = Color(0xFFF7F2E7),
+        topBar = {
+            TopAppBar(
+                title = { Text("页面预处理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { TextButton(onClick = onCancel) { Text("取消") } },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color(0xFFF7F2E7),
+                    titleContentColor = Color(0xFF2B2721),
+                    navigationIconContentColor = Color(0xFF2B2721),
+                ),
+            )
+        },
+        bottomBar = {
+            Surface(
+                color = Color(0xFFFDF9F1),
+                tonalElevation = 3.dp,
+                modifier = Modifier.navigationBarsPadding(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
+                    Button(onClick = { onApply(draft) }, modifier = Modifier.weight(1.6f)) {
+                        Text("应用并重新解析")
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier.padding(padding).fillMaxSize().background(Color(0xFFF7F2E7)),
+        ) {
+            PreviewPanel(
+                image = previewState.second,
+                ready = previewState.first,
+                page = previewPage,
+                total = total,
+                plan = selectedPlan,
+                ruleOrdinal = selectedRuleIndex + 1,
+                onPageChange = { previewPage = it.coerceIn(1, total) },
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        "规则按添加顺序匹配；同一页被多个范围覆盖时，以先添加的规则为准。边距按原页面宽高的百分比计算，先裁切，再二值化。",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = preprocessMuted,
+                    )
+                }
+                if (draft.rules.isEmpty()) {
+                    item {
+                        Text(
+                            "尚未添加裁切范围，目前不裁切任何页面。仍可单独启用下方二值化处理整份文档。",
+                            fontSize = 13.sp,
+                            color = preprocessMuted,
+                        )
+                    }
+                }
+                itemsIndexed(draft.rules, key = { _, rule -> rule.id }) { index, rule ->
+                    RuleCard(
+                        index = index,
+                        rule = rule,
+                        totalPages = total,
+                        onChange = { updated ->
+                            draft = draft.copy(rules = draft.rules.map { if (it.id == updated.id) updated else it })
+                        },
+                        onDelete = {
+                            draft = draft.copy(rules = draft.rules.filterNot { it.id == rule.id })
+                        },
+                    )
+                }
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            val rule = PageRangeRule(
+                                id = nextRuleId++,
+                                startPage = previewPage,
+                                endPage = total,
+                            )
+                            draft = draft.copy(rules = draft.rules + rule)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("+ 添加页码范围")
+                    }
+                }
+                item {
+                    BinarizationCard(
+                        config = draft.binarization,
+                        onChange = { draft = draft.copy(binarization = it) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewPanel(
+    image: ImageBitmap?,
+    ready: Boolean,
+    page: Int,
+    total: Int,
+    plan: PageProcessPlan?,
+    ruleOrdinal: Int,
+    onPageChange: (Int) -> Unit,
+) {
+    val dark = Color(0xFF202020)
+    Column(
+        modifier = Modifier.fillMaxWidth().background(dark).padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text("处理预览", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(14.dp))
+            TextButton(
+                onClick = { onPageChange(page - 1) },
+                enabled = page > 1,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = Color.White,
+                    disabledContentColor = Color(0xFF666666),
+                ),
+            ) { Text("上一页", fontSize = 12.sp) }
+            Text("第 $page / $total 页", color = Color.White, fontSize = 13.sp)
+            TextButton(
+                onClick = { onPageChange(page + 1) },
+                enabled = page < total,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = Color.White,
+                    disabledContentColor = Color(0xFF666666),
+                ),
+            ) { Text("下一页", fontSize = 12.sp) }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(230.dp)
+                .background(Color(0xFF2B2B2B)),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                !ready -> CircularProgressIndicator(color = Color.White, modifier = Modifier.width(28.dp).height(28.dp))
+                image != null -> Image(
+                    bitmap = image,
+                    contentDescription = "处理后的第 $page 页预览",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+                else -> Text("无法生成预览", color = Color(0xFFBDBDBD), fontSize = 13.sp)
+            }
+        }
+        val summary = when {
+            plan == null || !plan.changesImage -> "未应用任何处理"
+            plan.ruleId != null && plan.hasCrop && plan.binarize -> "命中规则 $ruleOrdinal · 裁切 + 二值化"
+            plan.ruleId != null && plan.hasCrop -> "命中规则 $ruleOrdinal · 仅裁切"
+            plan.ruleId != null && plan.binarize -> "命中规则 $ruleOrdinal · 仅二值化"
+            else -> "全部页面 · 仅二值化"
+        }
+        Text(
+            summary,
+            color = Color(0xFFBDBDBD),
+            fontSize = 11.sp,
+            modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun RuleCard(
+    index: Int,
+    rule: PageRangeRule,
+    totalPages: Int,
+    onChange: (PageRangeRule) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "规则 ${index + 1}" + if (index == 0) " · 优先" else "",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("删除", fontSize = 12.sp)
+                }
+            }
+            Text("页码范围（含起止页）", fontSize = 12.sp, color = preprocessMuted)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PageStepper(
+                    label = "起始",
+                    value = rule.startPage,
+                    decrementEnabled = rule.startPage > 1,
+                    incrementEnabled = rule.startPage < rule.endPage,
+                    onDecrement = { onChange(rule.copy(startPage = rule.startPage - 1)) },
+                    onIncrement = { onChange(rule.copy(startPage = rule.startPage + 1)) },
+                    modifier = Modifier.weight(1f),
+                )
+                PageStepper(
+                    label = "结束",
+                    value = rule.endPage,
+                    decrementEnabled = rule.endPage > rule.startPage,
+                    incrementEnabled = rule.endPage < totalPages,
+                    onDecrement = { onChange(rule.copy(endPage = rule.endPage - 1)) },
+                    onIncrement = { onChange(rule.copy(endPage = rule.endPage + 1)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text("生效页面", fontSize = 12.sp, color = preprocessMuted, modifier = Modifier.padding(top = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PageScope.entries.forEach { scope ->
+                    FilterChip(
+                        selected = rule.scope == scope,
+                        onClick = { onChange(rule.copy(scope = scope)) },
+                        label = {
+                            Text(
+                                when (scope) {
+                                    PageScope.ALL -> "全部"
+                                    PageScope.ODD -> "奇数页"
+                                    PageScope.EVEN -> "偶数页"
+                                },
+                                fontSize = 12.sp,
+                            )
+                        },
+                    )
+                }
+            }
+            Text(
+                "裁切边距（原页宽高百分比）",
+                fontSize = 12.sp,
+                color = preprocessMuted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            MarginSlider("上边距", rule.margins.topPercent) {
+                onChange(rule.copy(margins = rule.margins.copy(topPercent = it)))
+            }
+            MarginSlider("下边距", rule.margins.bottomPercent) {
+                onChange(rule.copy(margins = rule.margins.copy(bottomPercent = it)))
+            }
+            MarginSlider("左边距", rule.margins.leftPercent) {
+                onChange(rule.copy(margins = rule.margins.copy(leftPercent = it)))
+            }
+            MarginSlider("右边距", rule.margins.rightPercent) {
+                onChange(rule.copy(margins = rule.margins.copy(rightPercent = it)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageStepper(
+    label: String,
+    value: Int,
+    decrementEnabled: Boolean,
+    incrementEnabled: Boolean,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, color = preprocessMuted)
+        Spacer(Modifier.width(3.dp))
+        TextButton(
+            onClick = onDecrement,
+            enabled = decrementEnabled,
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.width(34.dp),
+        ) { Text("-", fontSize = 20.sp) }
+        Text(
+            value.toString(),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(30.dp),
+        )
+        TextButton(
+            onClick = onIncrement,
+            enabled = incrementEnabled,
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.width(34.dp),
+        ) { Text("+", fontSize = 20.sp) }
+    }
+}
+
+@Composable
+private fun MarginSlider(label: String, value: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(0, 40)) },
+            valueRange = 0f..40f,
+            modifier = Modifier.weight(1f),
+        )
+        Text("$value%", fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(38.dp))
+    }
+}
+
+@Composable
+private fun BinarizationCard(
+    config: BinarizationConfig,
+    onChange: (BinarizationConfig) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("二值化", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "亮度不高于阈值的像素变黑，其余变白；开启后应用于全文所有页面。",
+                        fontSize = 12.sp,
+                        color = preprocessMuted,
+                    )
+                }
+                Switch(
+                    checked = config.enabled,
+                    onCheckedChange = { onChange(config.copy(enabled = it)) },
+                )
+            }
+            if (config.enabled) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("二值化阈值", fontSize = 12.sp, modifier = Modifier.width(92.dp))
+                    Slider(
+                        value = config.threshold.toFloat(),
+                        onValueChange = { onChange(config.copy(threshold = it.roundToInt().coerceIn(0, 255))) },
+                        valueRange = 0f..255f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${config.threshold}", fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("最小污点像素", fontSize = 12.sp, modifier = Modifier.width(92.dp))
+                    Slider(
+                        value = config.minSpecklePixels.toFloat(),
+                        onValueChange = {
+                            onChange(config.copy(minSpecklePixels = it.roundToInt().coerceIn(0, 200)))
+                        },
+                        valueRange = 0f..200f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${config.minSpecklePixels}", fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
+                }
+                Text(
+                    "清除连通面积小于 ${config.minSpecklePixels} 像素的孤立墨点；0 或 1 表示不过滤。调整后上方预览会更新。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = preprocessMuted,
+                )
+            }
+        }
+    }
+}

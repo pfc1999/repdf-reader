@@ -21,7 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -52,6 +55,7 @@ fun DebugOverlay(
     val pageLayout = state.layout?.pages?.getOrNull(pageIndex) ?: return
     val pageContent = state.pageContents.getOrNull(pageIndex)
     val total = state.pageMetas.size
+    var showJump by remember { mutableStateOf(false) }
     val bitmap by produceState<ImageBitmap?>(initialValue = null, pageIndex) {
         value = withContext(Dispatchers.Default) { cropLoader.loadPageImage(pageIndex) }
     }
@@ -199,7 +203,21 @@ fun DebugOverlay(
             TextButton(onClick = { onSetPage(pageIndex + 1) }, enabled = pageIndex < total - 1) {
                 Text("下一页 ›", color = if (pageIndex < total - 1) Color.White else Color(0xFF666666))
             }
+            TextButton(onClick = { showJump = true }) {
+                Text("跳转页码", color = Color.White)
+            }
         }
+    }
+    if (showJump) {
+        PageJumpDialog(
+            totalPages = total,
+            initialPage = pageIndex + 1,
+            onDismiss = { showJump = false },
+            onJump = { requested ->
+                onSetPage(requested - 1)
+                showJump = false
+            },
+        )
     }
 }
 

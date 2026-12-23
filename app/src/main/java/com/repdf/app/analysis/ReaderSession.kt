@@ -9,12 +9,14 @@ import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
 import com.repdf.core.PageContent
 import com.repdf.core.PageKind
+import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.ReflowBuilder
 import com.repdf.core.ReflowDocument
 import com.repdf.core.SourceObject
 import com.repdf.core.SourceObjectKind
 import com.repdf.core.VectorRegionBuilder
 import com.repdf.core.medianOrNull
+import com.repdf.core.planFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -44,9 +46,11 @@ class ReaderSession(private val context: Context) : Closeable {
 
     suspend fun analyze(
         path: String,
+        preprocessing: PagePreprocessSettings = PagePreprocessSettings(),
         onProgress: (done: Int, total: Int, stage: String) -> Unit,
     ): SessionResult {
         val source = PdfPageSource(path)
+        source.preprocessing = preprocessing
         pageSource = source
         val recognizer = OnDeviceOcr()
         ocr = recognizer
@@ -69,6 +73,39 @@ class ReaderSession(private val context: Context) : Closeable {
                 onProgress(index, pageCount, "解析页面")
                 val extracted = source.extractPage(index)
                 val scale = source.analysisScale(extracted.width, extracted.height)
+                val processPlan = preprocessing.planFor(index + 1)
+                if (processPlan != null && processPlan.changesImage) {
+                    // A processed page is now a raster document: use the exact
+                    // processed bitmap for OCR, layout hints and later crops.
+                    ocrPages++
+                    onProgress(index, pageCount, "页面预处理")
+                    val processed = source.renderPage(index, scale)
+                    val logicalWidth = processed.width / scale
+                    val logicalHeight = processed.height / scale
+                    metas.add(PageMeta(index, logicalWidth, logicalHeight, scale))
+                    onProgress(index, pageCount, "端上 OCR")
+                    val ocrLines = recognizer.recognize(index, processed, scale)
+                    onProgress(index, pageCount, "端上版面模型")
+                    val hints = try {
+                        layoutEngine?.detect(processed, scale) ?: emptyList()
+                    } catch (t: Throwable) {
+                        emptyList()
+                    }
+                    pages.add(
+                        PageContent(
+                            pageIndex = index,
+                            width = logicalWidth,
+                            height = logicalHeight,
+                            kind = PageKind.SCANNED,
+                            lines = ocrLines,
+                            objects = emptyList(),
+                            charCount = ocrLines.sumOf { it.text.length },
+                            layoutHints = hints,
+                        ),
+                    )
+                    onProgress(index + 1, pageCount, "端上 OCR/版面分析")
+                    continue
+                }
                 metas.add(PageMeta(index, extracted.width, extracted.height, scale))
 
                 if (extracted.nativeTextUsable) {

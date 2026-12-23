@@ -16,6 +16,7 @@ import com.artifex.mupdf.fitz.StructuredTextWalker.VectorInfo
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.repdf.core.PageContent
 import com.repdf.core.PageKind
+import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.RectF
 import com.repdf.core.SourceLine
 import com.repdf.core.SourceObject
@@ -23,7 +24,9 @@ import com.repdf.core.SourceObjectKind
 import com.repdf.core.SourceRun
 import com.repdf.core.TextStyle
 import com.repdf.core.VectorRegionBuilder
+import com.repdf.core.planFor
 import com.repdf.core.unionAll
+import com.repdf.app.render.PageImageProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +69,11 @@ class PdfPageSource(private val path: String) : Closeable {
     private val cache = object : LruCache<Long, Bitmap>(64 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
     }
+    private val processedCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    @Volatile
+    var preprocessing: PagePreprocessSettings = PagePreprocessSettings()
     @Volatile
     private var closed = false
 
@@ -80,13 +88,30 @@ class PdfPageSource(private val path: String) : Closeable {
     }
 
     suspend fun renderPage(pageIndex: Int, scale: Float): Bitmap = withContext(Dispatchers.IO) {
-        mutex.withLock { renderCached(pageIndex, scale) }
+        mutex.withLock { renderDisplayCached(pageIndex, scale) }
+    }
+
+    /** Render the raw MuPDF page, bypassing crop/binarization, for preprocessing previews. */
+    suspend fun renderOriginalPage(pageIndex: Int, scale: Float): Bitmap = withContext(Dispatchers.IO) {
+        mutex.withLock { renderRawCached(pageIndex, scale) }
+    }
+
+    /** Render a candidate preprocessing configuration without changing this source's active settings. */
+    suspend fun renderPreview(
+        pageIndex: Int,
+        scale: Float,
+        settings: PagePreprocessSettings,
+    ): Bitmap = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val raw = renderRawCached(pageIndex, scale)
+            PageImageProcessor.apply(raw, settings.planFor(pageIndex + 1))
+        }
     }
 
     suspend fun cropPage(pageIndex: Int, bbox: RectF, scale: Float, pageWidth: Float, pageHeight: Float): Bitmap =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                val page = renderCached(pageIndex, scale)
+                val page = renderDisplayCached(pageIndex, scale)
                 cropBlocking(page, bbox, scale, pageWidth, pageHeight)
             }
         }
@@ -266,7 +291,19 @@ class PdfPageSource(private val path: String) : Closeable {
         }
     }
 
-    private fun renderCached(pageIndex: Int, scale: Float): Bitmap {
+    private fun renderDisplayCached(pageIndex: Int, scale: Float): Bitmap {
+        val plan = preprocessing.planFor(pageIndex + 1)
+        if (plan == null || !plan.changesImage) return renderRawCached(pageIndex, scale)
+        val effectiveScale = (scale * 4f).roundToInt().coerceAtLeast(1) / 4f
+        val key = "${pageIndex}|$effectiveScale|${plan.hashCode()}"
+        processedCache.get(key)?.let { return it }
+        val raw = renderRawCached(pageIndex, effectiveScale)
+        val processed = PageImageProcessor.apply(raw, plan)
+        processedCache.put(key, processed)
+        return processed
+    }
+
+    private fun renderRawCached(pageIndex: Int, scale: Float): Bitmap {
         check(!closed) { "Document is closed" }
         val scaleKey = (scale * 4f).roundToInt().coerceAtLeast(1)
         val key = (pageIndex.toLong() shl 32) or (scaleKey.toLong() and 0xffffffffL)
@@ -311,6 +348,7 @@ class PdfPageSource(private val path: String) : Closeable {
         if (closed) return
         closed = true
         cache.evictAll()
+        processedCache.evictAll()
         try {
             doc.destroy()
         } catch (_: Exception) {

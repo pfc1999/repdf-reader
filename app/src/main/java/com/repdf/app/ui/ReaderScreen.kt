@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -28,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -36,10 +38,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +84,9 @@ import com.repdf.core.ScannedBlockContent
 import com.repdf.core.TextAlignment
 import com.repdf.core.TokenFlowEngine
 import com.repdf.core.CropBlockContent
+import com.repdf.core.PagePreprocessSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.max
@@ -109,6 +115,8 @@ fun ReaderRoute(path: String, title: String, onBack: () -> Unit) {
         onOpenDebug = viewModel::openDebug,
         onCloseDebug = viewModel::closeDebug,
         onSetDebugPage = viewModel::setDebugPage,
+        onApplyPreprocess = viewModel::applyPreprocess,
+        onPreviewProcessed = viewModel::previewProcessed,
         onRetry = viewModel::load,
     )
 }
@@ -124,12 +132,29 @@ private fun ReaderScreen(
     onOpenDebug: (Int) -> Unit,
     onCloseDebug: () -> Unit,
     onSetDebugPage: (Int) -> Unit,
+    onApplyPreprocess: (PagePreprocessSettings) -> Unit,
+    onPreviewProcessed: suspend (Int, PagePreprocessSettings) -> ImageBitmap?,
     onRetry: () -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
+    var showPreprocess by remember { mutableStateOf(false) }
     val background = Color(state.settings.theme.backgroundArgb)
     val foreground = Color(state.settings.theme.textArgb)
     val inDebug = state.debugPage != null
+
+    if (showPreprocess) {
+        PreprocessScreen(
+            initialSettings = state.settings.preprocess,
+            pageCount = state.pageMetas.size,
+            onCancel = { showPreprocess = false },
+            onApply = { settings ->
+                showPreprocess = false
+                onApplyPreprocess(settings)
+            },
+            onPreview = onPreviewProcessed,
+        )
+        return
+    }
 
     Scaffold(
         containerColor = background,
@@ -193,6 +218,10 @@ private fun ReaderScreen(
         SettingsDialog(
             settings = state.settings,
             onUpdate = onUpdateSettings,
+            onOpenPreprocess = {
+                showSettings = false
+                showPreprocess = true
+            },
             onDismiss = { showSettings = false },
         )
     }
@@ -273,31 +302,86 @@ private fun ReflowReader(
     val settings = state.settings
     val background = Color(settings.theme.backgroundArgb)
     val foreground = Color(settings.theme.textArgb)
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(background),
-        contentPadding = PaddingValues(
-            start = settings.horizontalPaddingDp.dp,
-            end = settings.horizontalPaddingDp.dp,
-            top = 18.dp,
-            bottom = 40.dp,
-        ),
-    ) {
-        items(document.items, key = { it.id }) { item ->
-            ReflowItemView(item, settings, cropLoader, foreground)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var showJump by remember { mutableStateOf(false) }
+    val totalPages = state.totalPages.coerceAtLeast(document.pageCount).coerceAtLeast(1)
+    val itemPages = remember(document) {
+        document.items.map { item ->
+            item.blocks.minOfOrNull { it.pageIndex + 1 } ?: 1
         }
-        item(key = "repdf-footer") {
+    }
+    val currentPage by remember(listState, itemPages, totalPages) {
+        derivedStateOf {
+            val index = listState.firstVisibleItemIndex
+            if (index >= itemPages.size) totalPages else itemPages.getOrNull(index) ?: totalPages
+        }
+    }
+
+    fun jumpToPage(requested: Int) {
+        val target = requested.coerceIn(1, totalPages)
+        val itemIndex = itemPages.indexOfFirst { it >= target }
+        val destination = if (itemIndex < 0) (document.items.size - 1).coerceAtLeast(0) else itemIndex
+        scope.launch {
+            if (document.items.isNotEmpty()) listState.scrollToItem(destination)
+        }
+        showJump = false
+    }
+
+    Box(Modifier.fillMaxSize().background(background)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(background),
+            contentPadding = PaddingValues(
+                start = settings.horizontalPaddingDp.dp,
+                end = settings.horizontalPaddingDp.dp,
+                top = 18.dp,
+                bottom = 86.dp,
+            ),
+        ) {
+            items(document.items, key = { it.id }) { item ->
+                ReflowItemView(item, settings, cropLoader, foreground)
+            }
+            item(key = "repdf-footer") {
+                Text(
+                    text = "— 全文完 —",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 26.dp),
+                    textAlign = TextAlign.Center,
+                    fontSize = 12.sp,
+                    color = foreground.copy(alpha = 0.45f),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(background)
+                .padding(horizontal = 18.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = "— 全文完 —",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 26.dp),
-                textAlign = TextAlign.Center,
-                fontSize = 12.sp,
-                color = foreground.copy(alpha = 0.45f),
+                "第 $currentPage / $totalPages 页",
+                color = foreground,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = { showJump = true }) {
+                Text("跳转页码", color = foreground, fontSize = 13.sp)
+            }
         }
+    }
+    if (showJump) {
+        PageJumpDialog(
+            totalPages = totalPages,
+            initialPage = currentPage,
+            onDismiss = { showJump = false },
+            onJump = ::jumpToPage,
+        )
     }
 }
 
@@ -590,6 +674,7 @@ private fun buildFlowTokens(
 private fun SettingsDialog(
     settings: ReaderSettings,
     onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onOpenPreprocess: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -600,6 +685,12 @@ private fun SettingsDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenPreprocess,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("页面预处理：裁切 / 二值化 / 污点清理", fontSize = 13.sp)
+                }
                 Text("字号 ${settings.fontSizeSp.roundToInt()} sp", fontSize = 14.sp)
                 Slider(
                     value = settings.fontSizeSp,

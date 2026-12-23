@@ -1,6 +1,8 @@
 package com.repdf.app.ui
 
 import android.app.Application
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.repdf.app.analysis.ReaderSession
@@ -8,6 +10,7 @@ import com.repdf.app.pdf.PageMeta
 import com.repdf.app.render.CropLoader
 import com.repdf.core.DocumentLayout
 import com.repdf.core.PageContent
+import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.ReflowDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +39,7 @@ data class ReaderSettings(
     val horizontalPaddingDp: Float = 20f,
     val theme: ReaderTheme = ReaderTheme.PAPER,
     val removePaperBackground: Boolean = true,
+    val preprocess: PagePreprocessSettings = PagePreprocessSettings(),
 )
 
 data class ReaderUiState(
@@ -74,14 +78,15 @@ class ReaderViewModel(
     fun load() {
         loadJob?.cancel()
         closeSession()
+        val currentSettings = _state.value.settings
         _state.update {
-            ReaderUiState(settings = it.settings)
+            ReaderUiState(settings = currentSettings)
         }
         loadJob = viewModelScope.launch {
             val newSession = ReaderSession(getApplication())
             session = newSession
             try {
-                val result = newSession.analyze(path) { done, total, stage ->
+                val result = newSession.analyze(path, currentSettings.preprocess) { done, total, stage ->
                     _state.update { it.copy(donePages = done, totalPages = total, stage = stage) }
                 }
                 val source = newSession.currentPageSource
@@ -117,6 +122,26 @@ class ReaderViewModel(
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
         _state.update { it.copy(settings = transform(it.settings)) }
+    }
+
+    fun applyPreprocess(settings: PagePreprocessSettings) {
+        _state.update { it.copy(settings = it.settings.copy(preprocess = settings)) }
+        load()
+    }
+
+    /** Preview uses the original render plus the same bitmap processor as the actual pipeline. */
+    suspend fun previewProcessed(pageIndex: Int, settings: PagePreprocessSettings): ImageBitmap? {
+        val source = session?.currentPageSource ?: return null
+        val meta = _state.value.pageMetas.getOrNull(pageIndex) ?: return null
+        return try {
+            withContext(Dispatchers.Default) {
+                source.renderPreview(pageIndex, meta.analysisScale, settings).asImageBitmap()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun openDebug(pageIndex: Int = 0) {
