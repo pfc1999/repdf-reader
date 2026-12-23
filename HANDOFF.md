@@ -91,6 +91,24 @@
 >   逐字裁切图片在发布后异步加载，短时灰色占位；force-stop无法执行finally，暂存未满块会丢（已提交块安全）；
 >   缓存列表是进入屏幕时快照，后台完成时不在列表页不会自动刷新推送（重新进入列表/返回首页会刷新）。
 
+> **2026-12-23 第四轮（当前最终交互）：首次处理第一页前先进入预处理设置**
+> - `ReaderRoute` 对 `cachedEntryId == null`（首页新打开 PDF/示例、缓存列表“重新处理”）传 `startInPreprocess=true`；
+>   直接打开完整/部分缓存仍 false，不改变“下一次直接打开/自动续读”。
+> - `ReaderViewModel.preparePreprocessSetup` 仅打开 `PdfPageSource(path)` 作为预览源，读取总页数并置
+>   `ReaderUiState.awaitingPreprocess=true, loading=false, processing=false`；不创建 ReaderSession/Ocr/Layout，不分析第0页，
+>   不 beginFresh、不建缓存目录。`applyPreprocess` 在 awaiting 状态才真正 `load()`（fresh）或 `loadForReprocess(...新设置)` 开始。
+>   “重新处理”进入设置时用 `DocumentCache.suggestedReprocessPreprocess` 预填 pending/primary 最近保存的预处理。
+> - `ReaderScreen` 在 `awaitingPreprocess` 时只显示全屏 PreprocessScreen，底部按钮文案“应用并开始解析”；点取消或系统返回调用
+>   `cancelPreprocessSetup()` 关闭预览源回首页，不产生 OCR/缓存。预览复用同一 `PageImageProcessor`：预览页 scale 首次从
+>   `PdfPageSource.extractPage` 的尺寸按 analysisScale 算出并缓存，`renderPreview` 只处理原页用于显示。确认后 load 会关闭
+>   预览源并由正式 ReaderSession 重新打开，所选 settings 通过 beginFresh/beginReprocess 生效。处理中在阅读页内仍禁止改预处理。
+> - 手工（API35）：清数据打开低质扫描，立即出现设置页原页预览、“未应用任何处理”、按钮“应用并开始解析”；等待约4秒期间
+>   logcat 无 RepdfOcr/RepdfCache/RepdfProgress，`files/` 只有profileInstalled，无repdf_cache。点取消回首页，缓存列表（0），
+>   仍无任何OCR/缓存文件。再次打开设置并点“应用并开始解析”后日志才出现 `RepdfOcr: page0`→`published1/2`→最终ready，缓存生成。
+>   - 已缓存“低质扫描件”从列表打开直接进入第1/2页，3秒内无 preprocessing 界面、无 RepdfOcr。
+>   - 列表点“重新处理”进入带保存设置的预处理页且无OCR；取消后回首页，旧缓存列表仍1项，manifest/source完好，无pending新生成。
+> - 截图：`build/feature-preprocess-before-first-page.png`；文字/无日志证据见 `docs/VALIDATION.md`。最终测试结果见该文档第四轮。
+
 ## 1. 当前状态（一句话）
 
 已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试、离线样例验证

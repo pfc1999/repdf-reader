@@ -108,13 +108,28 @@ fun ReaderRoute(
         key = sessionKey ?: "$path|${cachedEntryId.orEmpty()}|${reprocessEntryId.orEmpty()}|${initialPreprocess?.hashCode() ?: 0}",
         factory = viewModelFactory {
             initializer {
-                ReaderViewModel(application, path, title, cachedEntryId, initialPreprocess, reprocessEntryId)
+                ReaderViewModel(
+                    application = application,
+                    path = path,
+                    documentTitle = title,
+                    cachedEntryId = cachedEntryId,
+                    initialPreprocess = initialPreprocess,
+                    reprocessEntryId = reprocessEntryId,
+                    startInPreprocess = cachedEntryId == null,
+                )
             }
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     BackHandler {
-        if (state.debugPage != null) viewModel.closeDebug() else onBack()
+        when {
+            state.awaitingPreprocess -> {
+                viewModel.cancelPreprocessSetup()
+                onBack()
+            }
+            state.debugPage != null -> viewModel.closeDebug()
+            else -> onBack()
+        }
     }
     ReaderScreen(
         state = state,
@@ -127,6 +142,7 @@ fun ReaderRoute(
         onSetDebugPage = viewModel::setDebugPage,
         onApplyPreprocess = viewModel::applyPreprocess,
         onPreviewProcessed = viewModel::previewProcessed,
+        onCancelPreprocessSetup = viewModel::cancelPreprocessSetup,
         onRetry = viewModel::load,
     )
 }
@@ -144,6 +160,7 @@ private fun ReaderScreen(
     onSetDebugPage: (Int) -> Unit,
     onApplyPreprocess: (PagePreprocessSettings) -> Unit,
     onPreviewProcessed: suspend (Int, PagePreprocessSettings) -> ImageBitmap?,
+    onCancelPreprocessSetup: () -> Unit,
     onRetry: () -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
@@ -152,16 +169,25 @@ private fun ReaderScreen(
     val foreground = Color(state.settings.theme.textArgb)
     val inDebug = state.debugPage != null
 
-    if (showPreprocess) {
+    val setupMode = state.awaitingPreprocess
+    if (showPreprocess || setupMode) {
         PreprocessScreen(
             initialSettings = state.settings.preprocess,
-            pageCount = state.totalPages.coerceAtLeast(state.pageMetas.size),
-            onCancel = { showPreprocess = false },
+            pageCount = if (setupMode) state.totalPages else state.totalPages.coerceAtLeast(state.pageMetas.size),
+            onCancel = {
+                if (setupMode) {
+                    onCancelPreprocessSetup()
+                    onBack()
+                } else {
+                    showPreprocess = false
+                }
+            },
             onApply = { settings ->
                 showPreprocess = false
                 onApplyPreprocess(settings)
             },
             onPreview = onPreviewProcessed,
+            applyLabel = if (setupMode) "应用并开始解析" else "应用并重新解析",
         )
         return
     }

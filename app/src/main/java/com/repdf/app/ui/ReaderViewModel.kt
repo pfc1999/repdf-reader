@@ -15,6 +15,7 @@ import com.repdf.app.cache.DocumentCache
 import com.repdf.app.cache.ProcessingTicket
 import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.app.pdf.PageMeta
+import com.repdf.app.pdf.PdfPageSource
 import com.repdf.app.render.CropLoader
 import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
@@ -71,6 +72,8 @@ data class ReaderUiState(
     val debugPage: Int? = null,
     /** True while more pages are being analyzed or the final cache chunk is still being written. */
     val processing: Boolean = true,
+    /** First-page analysis has not started; the full-screen preprocessing setup is shown. */
+    val awaitingPreprocess: Boolean = false,
 )
 
 private data class CacheWritePage(
@@ -92,6 +95,7 @@ class ReaderViewModel(
     private val cachedEntryId: String? = null,
     initialPreprocess: PagePreprocessSettings? = null,
     private val reprocessEntryId: String? = null,
+    private val startInPreprocess: Boolean = false,
 ) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(
@@ -101,6 +105,8 @@ class ReaderViewModel(
 
     private var session: ReaderSession? = null
     private var cachedSource: CachedPageSource? = null
+    private var previewSource: PdfPageSource? = null
+    private val setupPreviewScales = HashMap<Int, Float>()
     private var loadJob: Job? = null
 
     var cropLoader: CropLoader? = null
@@ -109,9 +115,63 @@ class ReaderViewModel(
     init {
         when {
             cachedEntryId != null -> loadFromCache(cachedEntryId)
+            startInPreprocess -> preparePreprocessSetup(initialPreprocess)
             reprocessEntryId != null -> loadForReprocess(reprocessEntryId)
             else -> load()
         }
+    }
+
+    /**
+     * Open only a lightweight MuPDF source for the preprocessing preview. No
+     * page is extracted for analysis, OCR'd, sent to the layout model or written
+     * to the result cache until the user confirms this setup page.
+     */
+    private fun preparePreprocessSetup(initial: PagePreprocessSettings?) {
+        loadJob?.cancel()
+        closeSession()
+        val currentSettings = _state.value.settings
+        _state.value = ReaderUiState(
+            settings = currentSettings.copy(preprocess = initial ?: PagePreprocessSettings()),
+            loading = true,
+            processing = false,
+            stage = "打开文件",
+        )
+        loadJob = viewModelScope.launch {
+            try {
+                val suggested = if (initial == null && reprocessEntryId != null) {
+                    withContext(Dispatchers.IO) {
+                        DocumentCache.suggestedReprocessPreprocess(getApplication(), reprocessEntryId)
+                    }
+                } else {
+                    initial
+                }
+                val source = withContext(Dispatchers.IO) { PdfPageSource(path) }
+                previewSource = source
+                _state.value = ReaderUiState(
+                    settings = _state.value.settings.copy(preprocess = suggested ?: PagePreprocessSettings()),
+                    loading = false,
+                    processing = false,
+                    totalPages = source.pageCount,
+                    awaitingPreprocess = true,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                fail(t)
+            }
+        }
+    }
+
+    /** Close preview-only state when the user backs out of the initial setup page. */
+    fun cancelPreprocessSetup() {
+        loadJob?.cancel()
+        try {
+            previewSource?.close()
+        } catch (_: Throwable) {
+        }
+        previewSource = null
+        setupPreviewScales.clear()
+        _state.update { it.copy(awaitingPreprocess = false, loading = false, processing = false) }
     }
 
     /** Fresh analysis. If the same preprocessing was interrupted, its committed prefix is resumed. */
@@ -219,7 +279,7 @@ class ReaderViewModel(
     }
 
     /** Explicit single-file reprocess from the cache list; resumes a pending generation if present. */
-    private fun loadForReprocess(entryId: String) {
+    private fun loadForReprocess(entryId: String, overridePreprocess: PagePreprocessSettings? = null) {
         loadJob?.cancel()
         closeSession()
         val currentSettings = _state.value.settings
@@ -228,7 +288,9 @@ class ReaderViewModel(
             val newSession = ReaderSession(getApplication())
             session = newSession
             try {
-                val ticket = withContext(Dispatchers.IO) { DocumentCache.beginReprocess(getApplication(), entryId) }
+                val ticket = withContext(Dispatchers.IO) {
+                    DocumentCache.beginReprocess(getApplication(), entryId, overridePreprocess)
+                }
                     ?: error("缓存条目不存在")
                 val total = ticket.totalPages
                 _state.update {
@@ -423,23 +485,44 @@ class ReaderViewModel(
     }
 
     fun applyPreprocess(settings: PagePreprocessSettings) {
-        _state.update { it.copy(settings = it.settings.copy(preprocess = settings)) }
-        load()
+        val wasSetup = _state.value.awaitingPreprocess
+        _state.update {
+            it.copy(
+                settings = it.settings.copy(preprocess = settings),
+                awaitingPreprocess = false,
+                loading = if (wasSetup) true else it.loading,
+            )
+        }
+        if (wasSetup && reprocessEntryId != null) {
+            loadForReprocess(reprocessEntryId, settings)
+        } else {
+            load()
+        }
     }
 
     /** Preview uses the original render plus the same bitmap processor as the actual pipeline. */
     suspend fun previewProcessed(pageIndex: Int, settings: PagePreprocessSettings): ImageBitmap? {
-        val source = session?.currentPageSource ?: cachedSource ?: return null
-        val meta = _state.value.pageMetas.getOrNull(pageIndex) ?: return null
+        val source = session?.currentPageSource ?: cachedSource ?: previewSource ?: return null
+        val meta = _state.value.pageMetas.getOrNull(pageIndex)
         return try {
+            val scale = meta?.analysisScale ?: previewScale(source, pageIndex) ?: return null
             withContext(Dispatchers.Default) {
-                source.renderPreview(pageIndex, meta.analysisScale, settings).asImageBitmap()
+                source.renderPreview(pageIndex, scale, settings).asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private suspend fun previewScale(source: PageBitmapSource, pageIndex: Int): Float? {
+        if (source !is PdfPageSource) return null
+        synchronized(setupPreviewScales) { setupPreviewScales[pageIndex] }?.let { return it }
+        val extracted = source.extractPage(pageIndex)
+        val scale = source.analysisScale(extracted.width, extracted.height)
+        synchronized(setupPreviewScales) { setupPreviewScales[pageIndex] = scale }
+        return scale
     }
 
     fun openDebug(pageIndex: Int = 0) {
@@ -461,7 +544,12 @@ class ReaderViewModel(
     private fun fail(t: Throwable) {
         Log.w("RepdfReader", "reader pipeline failed: ${t.message}", t)
         _state.update {
-            it.copy(loading = false, processing = false, error = t.message ?: t.javaClass.simpleName)
+            it.copy(
+                loading = false,
+                processing = false,
+                awaitingPreprocess = false,
+                error = t.message ?: t.javaClass.simpleName,
+            )
         }
     }
 
@@ -472,6 +560,12 @@ class ReaderViewModel(
         } catch (_: Exception) {
         }
         cachedSource = null
+        try {
+            previewSource?.close()
+        } catch (_: Exception) {
+        }
+        previewSource = null
+        setupPreviewScales.clear()
         try {
             session?.close()
         } catch (_: Exception) {

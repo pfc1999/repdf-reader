@@ -77,6 +77,7 @@ fun PreprocessScreen(
     onCancel: () -> Unit,
     onApply: (PagePreprocessSettings) -> Unit,
     onPreview: suspend (Int, PagePreprocessSettings) -> ImageBitmap?,
+    applyLabel: String = "应用并重新解析",
 ) {
     val total = pageCount.coerceAtLeast(1)
     var draft by remember { mutableStateOf(initialSettings) }
@@ -128,7 +129,7 @@ fun PreprocessScreen(
                 ) {
                     OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
                     Button(onClick = { onApply(draft) }, modifier = Modifier.weight(1.6f)) {
-                        Text("应用并重新解析")
+                Text(applyLabel)
                     }
                 }
             }

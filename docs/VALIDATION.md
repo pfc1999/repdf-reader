@@ -23,7 +23,47 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23 第三轮）：分块缓存、渐进发布、断点续读、三阶段流水线
+## 最新结果（2026-12-23 第四轮）：首次处理第一页前必须经过预处理设置
+
+环境同上，API35 可见模拟器。真机未连接，未做真机复测。
+
+### 行为与实现
+
+- **入口分流**：`ReaderRoute` 中 `startInPreprocess = cachedEntryId == null`。从首页选 PDF/示例（cachedId为空）以及
+  缓存列表“重新处理”进入设置阶段；缓存列表“打开缓存/继续读取”有 cachedId，不进入设置，保持直接还原/续读。
+- `ReaderViewModel.preparePreprocessSetup`：只创建 `PdfPageSource(path)` 作为预览源并读 pageCount；状态为
+  `loading=false, processing=false, awaitingPreprocess=true, totalPages=N, settings.preprocess=初始/保存值`。
+  不调用 ReaderSession.initialize/preparePage/analyzePrepared，不初始化 OCR/布局，不调用 DocumentCache.beginFresh/save，不做第一页分析。
+  从“重新处理”进入时 `DocumentCache.suggestedReprocessPreprocess` 取 pending（若有）或 primary 最近保存的预处理设置预填。
+- `ReaderViewModel.previewProcessed`：设置阶段没有 pageMetas，则对 `PdfPageSource` 每页首次调用 extractPage 取宽高、按
+  `analysisScale` 缓存预览倍率，再走既有 `renderPreview`（原页+草稿 plan 的同一 PageImageProcessor）。后续每次滑块/开关只重算显示预览。
+- `ReaderScreen`：`awaitingPreprocess` 时早返回全屏 `PreprocessScreen`，底部按钮为“应用并开始解析”；取消/系统返回调用
+  `cancelPreprocessSetup`（取消 loadJob、关闭 previewSource、清预览倍率）后回首页。`applyPreprocess` 收到确认后清 awaiting
+  并走正常 `load()`（首页 fresh）或 `loadForReprocess(entryId, overridePreprocess)`（重新处理，按本次设置创建/恢复pending）；
+  `PreprocessScreen.applyLabel` 支持开始/重新解析两种文案。只有确认后才创建缓存目录、OCR与第一页进度。
+- 处理中 `Aa 设置→页面预处理`仍禁用；完成后可从设置再次调整重解析。取消初始设置或取消重新处理设置不会产生任何新缓存。
+
+### 手工验证（logs + 文件系统）
+
+1. 安装新 APK、`pm clear` 后打开“低质扫描件”：约3秒后直接显示全屏页面预处理，预览为原扫描第一页，摘要“未应用任何处理”，
+   顶部有上一页/下一页/第1/2页/跳转，底部“取消 / 应用并开始解析”。等待期间 logcat 过滤 RepdfOcr/RepdfCache/RepdfProgress
+   全部为空；`run-as ls files`只有profileInstalled，没有 `repdf_cache`。这证明不是处理第一页后再弹出设置。
+   截图：`build/feature-preprocess-before-first-page.png`。
+2. 在设置页点底部“取消”：回到首页，仍“缓存列表（0）”，logcat 无 OCR/缓存/发布日志，files仍无repdf_cache。
+3. 再次打开示例并在设置页点“应用并开始解析”：点击后约6秒首次出现 `RepdfOcr: page 0`，随即 `published 1/2 processing=true`，
+   最终 `reader ready pages=2`、阅读页底部第1/2页，`files/repdf_cache/<sha256>/{manifest.bin,source.pdf}`出现；确认设置阶段已完成。
+4. 返回首页（缓存列表1）→ 打开缓存：3秒后直接读到“第1/2页/低质扫描件”，没有 preprocessing 界面，无 RepdfOcr。
+5. 缓存列表对已完成项点“重新处理”：进入页面预处理（预填已保存设置），按钮“应用并开始解析”，期间无OCR；点取消回首页，
+   缓存列表仍1项，磁盘只有原manifest/source（无pending新generation），旧缓存完好。
+
+### 最终自动回归
+
+- `:core:test`：**45 / 45** 通过；`:app:testDebugUnitTest`：**2 / 2** 通过。
+- `:app:connectedDebugAndroidTest --offline`：**9 / 9** 通过（`tests=9 failures=0 errors=0 skipped=0`，144.718秒）。
+  本轮是 ViewModel/Compose 交互入口改动，原增量缓存、旋转、预处理、真实OCR/排版回归全部保持通过；
+  设置阶段手动冒烟覆盖了“尚未处理/取消不产生缓存/确认才开始/缓存直接打开/重新处理可取消”这些ViewModel行为。
+
+## 2026-12-23 第三轮结果：分块缓存、渐进发布、断点续读、三阶段流水线
 
 环境：`repdf_api35` 可见窗口模拟器（Android 15 / API 35）。以下为当前最终实现；真机仍未连接，未做真机复测。
 

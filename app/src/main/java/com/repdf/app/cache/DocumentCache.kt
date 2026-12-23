@@ -230,13 +230,25 @@ object DocumentCache {
     }
 
     /** Resume an interrupted pending reprocess, or start one using the primary's preprocessing. */
-    suspend fun beginReprocess(context: Context, id: String): ProcessingTicket? = withContext(Dispatchers.IO) {
+    suspend fun beginReprocess(
+        context: Context,
+        id: String,
+        preprocessing: PagePreprocessSettings? = null,
+    ): ProcessingTicket? = withContext(Dispatchers.IO) {
         val dir = entryDir(context, id) ?: return@withContext null
         val manifest = readManifest(dir) ?: return@withContext null
         val source = File(dir, "source.pdf").takeIf { it.isFile } ?: return@withContext null
-        val preprocess = manifest.pending?.preprocessing ?: manifest.primary.preprocessing
+        val preprocess = preprocessing ?: manifest.pending?.preprocessing ?: manifest.primary.preprocessing
         beginFresh(context, source.absolutePath, manifest.title, preprocess, manifest.primary.totalPages)
     }
+
+    /** Prefill the initial setup page for a reprocess with the last saved preprocessing. */
+    suspend fun suggestedReprocessPreprocess(context: Context, id: String): PagePreprocessSettings? =
+        withContext(Dispatchers.IO) {
+            val dir = entryDir(context, id) ?: return@withContext null
+            val manifest = readManifest(dir) ?: return@withContext null
+            manifest.pending?.preprocessing ?: manifest.primary.preprocessing
+        }
 
     suspend fun ticketForGeneration(context: Context, id: String, generationId: String): ProcessingTicket? =
         withContext(Dispatchers.IO) {
