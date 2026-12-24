@@ -138,7 +138,48 @@
 > - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
 >   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
 
-> **2026-12-24 第七轮（当前最终实现，仍为0.1.1）：APK内第三方声明页；release移除两个内置测试PDF**
+> **2026-12-24 第八轮（当前最终实现，版本升为0.2.0）：五项阅读/预处理设置**
+> - ① `ReaderSettings.headingScale` 滑块改为 **1.00–2.00×**（`valueRange=1f..2f, steps=19`，0.05步进），
+>   `ReaderScreen.styled` 同步 `coerceIn(1f,2f)`；副标题比例公式在1.0时收敛为1.0，L4基底不再保留1.04。
+> - ② `PageRangeRule.action: PageRangeAction=PROCESS/REMOVE`（默认PROCESS）；首条命中规则仍优先。REMOVE plan
+>   `removePage=true`、`changesImage=false`，忽略该规则自身边距/旋转和全局二值化，不参与像素处理。
+>   `ReaderSession.initialize` 按原PDF页号筛选保留物理页并用新 `PageIndexMapSource` 映射逻辑页→物理页；返回保留页数，
+>   `preparePage(logical)`映射到物理页提取/渲染/plan，但 `PageMeta/PageContent.pageIndex` 输出逻辑连续0..N-1；
+>   被移除页从不进入render/OCR/layout/cache。`CachedPageSource` 按缓存preprocess重建相同映射用于原图预览/字形变体。
+>   缓存按保留页存储；重新编号后底部总页数/跳转与重排一致。`ReaderUiState.sourcePageCount` 保存原PDF页数供规则编辑，
+>   `CachedDocument.sourcePageCount` 在load时由原始PDF取得。全移除允许：ticket total0完成，ViewModel不卡loading，
+>   `EmptyDocumentView`显示“所有页面已被移除/调整移除规则”，可重新进入预处理且仍显示原PDF页数并可恢复保留页。
+>   规则预览命中REMOVE显示“此页命中移除规则…”占位，不发preview；UI动作瓦片“裁切/校正后保留 / 移除页面”。
+> - ③ 边距四向滑块 `valueRange=0f..100f`，`coerceIn(0,100)`；新增 `PercentField` 可手输0–100（最多3位数字，
+>   合法值即时生效，空/越界红框不提交、失焦恢复）。`CropMargins.toPixelCrop` 从旧0..95改为0..100；极端/冲突边距
+>   仍保证至少1×1且不越界（新增JVM边界测试）。预览摘要及规则说明已写入规则，页码说明强调始终原PDF页号。
+> - ④ `PagePreprocessSettings.standardPdfMode: StandardPdfMode.SOURCE_TEXT(默认)/RENDERED_IMAGE`，预处理页新增
+>   “标准 PDF（带文本层）处理来源”卡与双FilterChip。SOURCE_TEXT保留MuPDF原生文字（字体/粗斜/位置）；
+>   RENDERED_IMAGE即使无规则也forceRaster→端上OCR/切字（`PageKind.SCANNED`）。SOURCE_TEXT若命中裁切/旋转/二值化
+>   像素规则仍自动raster以保证规则生效；REMOVE始终优先。cache processingLabel加入“标准PDF按图像”。
+>   预览始终走原始PDF原页号：ViewModel优先`session.originalPageSource`/`cachedSource.originalPageSource()`/`previewSource`，
+>   不再拿逻辑kept页号当预览索引。
+> - ⑤ `ReaderSettings.glyphDisplay: GlyphDisplayMode.ORIGINAL_IMAGE(默认)/BINARY`；Aa设置“OCR 切字显示”双Chip。
+>   `PageBitmapSource.renderGlyphVariant(pageIndex,scale,binarize,threshold,minSpeckle)`：与活动页相同的旋转/裁切几何，
+>   但不含二值化（ORIGINAL_IMAGE）或强制阈值二值化（BINARY；沿用preprocess阈值/污点，即使全局二值化关闭也能预览显示）；
+>   PdfPageSource用隔离cache key，CachedPageSource从原始PDF重新渲染同几何变体；CropLoader只改OCR切字crop来源，不改
+>   解析/OCR输入，不写缓存/不重解析；figure/table等裁切块与原生矢量文字不受影响。切换即时重绘，CropLoader缓存key
+>   包含displayMode及阈值/污点；ReaderScreen produceState keys包含glyphDisplay和阈值参数。
+> - 测试：新增core3项（100%边距、REMOVE优先/不处理像素、默认模式）→core **53/53**；新增 `ReaderSettingsTest` 2项→
+>   app JVM **4/4**；新增 `AnalysisSettingsTest` 3项（标准PDF源文本/渲染OCR、移除首映射第二页、移除全部得0页）+
+>   原9项→设备 **12/12**，总计147.858秒。真实2页native fixture `app/src/androidTest/assets/standard_two_pages.pdf`
+>   （pypdf生成，含Helvetica文本层）不随APK。`gradlew :core:test :app:testDebugUnitTest :app:connectedDebugAndroidTest
+>   --offline`全绿。手工debug验证：标准模式说明切换；手输上边距100→摘要“裁切”；移除规则预览占位；全移除后空状态；
+>   “调整移除规则”恢复原2页预览并改为仅移除第1页，重解析底部“第1/1页”；Aa标题比例1.30与OCR切字两Chip可操作；
+>   原始切字为灰底扫描字形，切换二值化为纯黑粗字且未重解析。截图 `build/feature-remove-rule.png`、
+>   `build/feature-all-pages-removed.png`、`build/feature-glyph-original.png`、`build/feature-glyph-binary.png`。
+> - 版本 **0.2.0 / versionCode 3**；声明资产清单标题同步0.2.0，第三方依赖集合未变。release离线构建成功：
+>   `app/build/outputs/apk/release/app-release-unsigned.apk`，165757472字节，SHA256
+>   `B98C7B2D74E01F489A9F4A33A51AB07A57E4AF5BCD67E1E2BA0F2E908FB1E89F`；aapt2确认versionName0.2.0/code3、
+>   release bool/show_builtin_samples=false，assets/licenses/**齐全且assets/samples/**数量0。用debug key仅在build/临时签名的
+>   release副本安装验证Home无示例、声明页显示Repdf0.2.0；正式发布仍需生产签名。
+
+> **2026-12-24 第七轮（历史，0.1.1）：APK内第三方声明页；release移除两个内置测试PDF**
 > - 新增 `app/src/main/java/com/repdf/app/ui/LegalNoticesScreen.kt`，Home新增入口“开源与第三方声明”，
 >   `AppScreen.Notices`挂载。主页面本地显示实际安装versionName、MuPDF/MLKit/ONNX/PP-DocLayout-S/AndroidX/Kotlin/Google运行库
 >   的版本、用途、许可；可打开本地许可证全文、外部许可/模型链接、完整运行时组件清单。

@@ -7,6 +7,7 @@ import com.repdf.app.ocr.OnDeviceOcr
 import com.repdf.app.pdf.ExtractedPage
 import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.app.pdf.PageMeta
+import com.repdf.app.pdf.PageIndexMapSource
 import com.repdf.app.pdf.PdfPageSource
 import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
@@ -15,6 +16,8 @@ import com.repdf.core.PageKind
 import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.ReflowBuilder
 import com.repdf.core.ReflowDocument
+import com.repdf.core.StandardPdfMode
+import com.repdf.core.PageRangeAction
 import com.repdf.core.SourceObject
 import com.repdf.core.SourceObjectKind
 import com.repdf.core.VectorRegionBuilder
@@ -60,12 +63,15 @@ data class PageAnalysis(
 class ReaderSession(private val context: Context) : Closeable {
 
     private var pageSource: PdfPageSource? = null
+    private var logicalSource: PageIndexMapSource? = null
     private var ocr: OnDeviceOcr? = null
     private var layoutModel: OnDeviceLayoutModel? = null
     @Volatile
     private var closed = false
 
-    val currentPageSource: PageBitmapSource? get() = pageSource
+    val currentPageSource: PageBitmapSource? get() = logicalSource ?: pageSource
+    /** Original physical PDF source, used only for preprocessing previews in original page numbering. */
+    val originalPageSource: PdfPageSource? get() = pageSource
 
     /** Open the PDF and initialize OCR/layout engines. Returns the total page count. */
     suspend fun initialize(
@@ -77,6 +83,11 @@ class ReaderSession(private val context: Context) : Closeable {
         val source = PdfPageSource(path)
         source.preprocessing = preprocessing
         pageSource = source
+        val keptPhysicalPages = (0 until source.pageCount)
+            .filter { physical -> preprocessing.planFor(physical + 1)?.removePage != true }
+            .toIntArray()
+        val mapped = PageIndexMapSource(source, keptPhysicalPages)
+        logicalSource = mapped
         val recognizer = OnDeviceOcr()
         ocr = recognizer
         val layoutEngine = try {
@@ -85,7 +96,7 @@ class ReaderSession(private val context: Context) : Closeable {
             // Missing/unsupported ONNX runtime must not break reading.
             null
         }
-        return source.pageCount
+        return mapped.logicalPageCount
     }
 
     /**
@@ -96,12 +107,17 @@ class ReaderSession(private val context: Context) : Closeable {
     suspend fun preparePage(index: Int, onStage: (String) -> Unit = {}): PreparedPage {
         check(!closed) { "Session closed" }
         val source = pageSource ?: error("ReaderSession is not initialized")
-        val extracted = source.extractPage(index)
+        val mapped = logicalSource ?: error("ReaderSession is not initialized")
+        val physicalIndex = mapped.physicalIndex(index)
+        val extracted = source.extractPage(physicalIndex)
         val scale = source.analysisScale(extracted.width, extracted.height)
-        val plan = source.preprocessing.planFor(index + 1)
-        val forceRaster = plan != null && plan.changesImage
+        val plan = source.preprocessing.planFor(physicalIndex + 1)
+        val forceRaster = plan?.removePage != true && (
+            source.preprocessing.standardPdfMode == StandardPdfMode.RENDERED_IMAGE ||
+                (plan != null && plan.changesImage)
+            )
         onStage(if (forceRaster) "页面预处理" else "预取页面渲染")
-        val bitmap = source.renderPage(index, scale)
+        val bitmap = source.renderPage(physicalIndex, scale)
         val meta = if (forceRaster) {
             PageMeta(index, bitmap.width / scale, bitmap.height / scale, scale)
         } else {
@@ -226,5 +242,6 @@ class ReaderSession(private val context: Context) : Closeable {
         } catch (_: Exception) {
         }
         pageSource = null
+        logicalSource = null
     }
 }

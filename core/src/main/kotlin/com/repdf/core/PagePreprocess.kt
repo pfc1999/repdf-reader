@@ -9,7 +9,16 @@ import java.io.Serializable
 /** Which page numbers of a range a crop rule applies to (page numbers are 1-based). */
 enum class PageScope { ALL, ODD, EVEN }
 
-/** Crop margins as integer percentages of the original rendered page size. */
+/** What a matched range does to its pages. First matching rule still owns the page. */
+enum class PageRangeAction { PROCESS, REMOVE }
+
+/** How native-text standard PDF pages are handled by analysis. */
+enum class StandardPdfMode { SOURCE_TEXT, RENDERED_IMAGE }
+
+/** Which page pixels are used for scanned/OCR glyph-crop concatenation in the reader. */
+enum class GlyphDisplayMode { ORIGINAL_IMAGE, BINARY }
+
+/** Crop margins as integer percentages (0..100) of the rendered page size. */
 data class CropMargins(
     val topPercent: Int = 0,
     val bottomPercent: Int = 0,
@@ -47,6 +56,7 @@ data class PageRangeRule(
     val scope: PageScope = PageScope.ALL,
     val margins: CropMargins = CropMargins(),
     val rotation: RotationCorrection = RotationCorrection(),
+    val action: PageRangeAction = PageRangeAction.PROCESS,
 ) : Serializable {
     fun matches(pageNumber: Int): Boolean {
         if (pageNumber < min(startPage, endPage) || pageNumber > max(startPage, endPage)) return false
@@ -69,6 +79,7 @@ data class BinarizationConfig(
 data class PagePreprocessSettings(
     val rules: List<PageRangeRule> = emptyList(),
     val binarization: BinarizationConfig = BinarizationConfig(),
+    val standardPdfMode: StandardPdfMode = StandardPdfMode.SOURCE_TEXT,
 ) : Serializable
 
 /** Resolved settings for one page after first-matching-rule precedence. */
@@ -79,13 +90,14 @@ data class PageProcessPlan(
     val threshold: Int,
     val minSpecklePixels: Int,
     val rotation: RotationCorrection = RotationCorrection(),
+    val removePage: Boolean = false,
 ) {
     val hasCrop: Boolean
         get() = margins.topPercent > 0 || margins.bottomPercent > 0 ||
             margins.leftPercent > 0 || margins.rightPercent > 0
 
     val changesImage: Boolean
-        get() = hasCrop || binarize || rotation.isActive
+        get() = !removePage && (hasCrop || binarize || rotation.isActive)
 }
 
 /**
@@ -97,6 +109,16 @@ data class PageProcessPlan(
 fun PagePreprocessSettings.planFor(pageNumber: Int): PageProcessPlan? {
     val rule = rules.firstOrNull { it.matches(pageNumber) }
     val bin = binarization
+    if (rule?.action == PageRangeAction.REMOVE) {
+        return PageProcessPlan(
+            ruleId = rule.id,
+            margins = CropMargins(),
+            binarize = false,
+            threshold = bin.threshold.coerceIn(0, 255),
+            minSpecklePixels = bin.minSpecklePixels.coerceAtLeast(0),
+            removePage = true,
+        )
+    }
     if (rule == null && !bin.enabled) return null
     return PageProcessPlan(
         ruleId = rule?.id,
@@ -115,10 +137,10 @@ data class PixelCrop(val left: Int, val top: Int, val right: Int, val bottom: In
 
 /** Resolve percentage margins to an in-bounds pixel crop; at least a 1x1 page remains. */
 fun CropMargins.toPixelCrop(width: Int, height: Int): PixelCrop {
-    val left = (width * leftPercent.coerceIn(0, 95) / 100f).roundToInt().coerceIn(0, max(0, width - 1))
-    val right = width - (width * rightPercent.coerceIn(0, 95) / 100f).roundToInt().coerceIn(0, max(0, width - 1))
-    val top = (height * topPercent.coerceIn(0, 95) / 100f).roundToInt().coerceIn(0, max(0, height - 1))
-    val bottom = height - (height * bottomPercent.coerceIn(0, 95) / 100f).roundToInt().coerceIn(0, max(0, height - 1))
+    val left = (width * leftPercent.coerceIn(0, 100) / 100f).roundToInt().coerceIn(0, max(0, width - 1))
+    val right = width - (width * rightPercent.coerceIn(0, 100) / 100f).roundToInt().coerceIn(0, max(0, width - 1))
+    val top = (height * topPercent.coerceIn(0, 100) / 100f).roundToInt().coerceIn(0, max(0, height - 1))
+    val bottom = height - (height * bottomPercent.coerceIn(0, 100) / 100f).roundToInt().coerceIn(0, max(0, height - 1))
     val safeLeft = left.coerceAtMost(max(0, right - 1))
     val safeTop = top.coerceAtMost(max(0, bottom - 1))
     return PixelCrop(safeLeft, safeTop, max(safeLeft + 1, right), max(safeTop + 1, bottom))

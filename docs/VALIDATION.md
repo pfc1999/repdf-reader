@@ -23,7 +23,45 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-24）：APK内声明页、release移除测试PDF
+## 最新结果（2026-12-24 第八轮，0.2.0）：标题比例、移除页、边距、标准PDF来源、切字显示
+
+### 自动回归
+
+- JVM：`:core:test` **53/53**、`:app:testDebugUnitTest` **4/4**。新增3个core用例覆盖0–100%四向边界/至少1像素、
+  REMOVE优先且不触发像素处理、STANDARD默认SOURCE与渲染选项；app新增 `ReaderSettingsTest` 2项验证 glyphDisplay 独立于预处理二值化。
+- 设备（API35 debug，含测试样例）：`:app:connectedDebugAndroidTest --offline` **12/12**通过，147.858秒。
+  新增 `AnalysisSettingsTest` 3项使用1,189字节的两页原生文本PDF fixture（Helvetica Type1，pypdf生成，位于androidTest assets，
+  不随APK）：① SOURCE_TEXT页`PageKind.NATIVE`且forceRaster=false，RENDERED_IMAGE同页forceRaster=true并OCR为`SCANNED`；
+  ② 规则移除原第1页后initialize返回1，prepare逻辑页0实际读取原第2页，输出content/meta.pageIndex=0且原生文字为page two；
+  ③ 两页全移除时initialize返回0。原9项设备测试继续通过。
+
+### 手工UI验证（debug，API35）
+
+1. **标题比例**：Aa设置显示 `标题/正文比例 1.30×`，滑块代码范围改为1.00–2.00×、19个中间步进（0.05），渲染coerce同步；
+   非标题/标题层级公式仍可调，1.0时均回到1.0基准。
+2. **边距**：规则卡四向滑块0–100；上边距数字框实际输入`100`后显示100、预览摘要出现“裁切”，失焦保留；左右/下结构相同。
+   `CropMargins(100,…)`的JVM断言返回至少1×1的合法像素矩形。
+3. **移除规则**：规则卡“页面操作”出现“裁切/校正后保留 / 移除页面”。选中移除后旋转/边距区隐藏，预览原页替换为
+   “此页命中移除规则\n不会进入 OCR、版面分析、缓存或阅读结果”，摘要“命中规则1 · 移除页面（不参与输出）”
+   （`build/feature-remove-rule.png`）。
+4. **移除流程/空文档**：默认规则1–2页移除全部，点应用后缓存完成0页；重开缓存显示“所有页面已被移除”及“调整移除规则”，
+   不再卡在“正在分析”（`build/feature-all-pages-removed.png`）。点调整仍显示原PDF“第1/2页”，预览占位；把结束页减到1并应用，
+   解析进度“第0/1页→1/1”，既保留的仅原第2页且界面显示“第1/1页”，logcat `reader ready pages=1 cacheHealthy=true`。
+5. **标准PDF处理来源**：预处理页可见“从源文件处理 / 从字体渲染图像处理”双Chip，选中后说明由原生提取切为“渲染整页→OCR/切字”，
+   预览摘要出现“标准PDF按图像处理”（扫描样例仍走raster）。实际native两页PDF在仪器测试中验证SOURCE得到NATIVE、RENDERED得到SCANNED。
+6. **OCR切字显示**：当前仅保留原第2页的扫描阅读页，Aa设置显示“OCR 切字显示：原始图像 / 二值化”。默认原始图为淡灰扫描字形
+   （`build/feature-glyph-original.png`）；切二值化无需重新解析，约数秒后字形为纯黑粗字（`build/feature-glyph-binary.png`），
+   页面/总页数不变，无FATAL。对照两截图内容和字形位置一致，仅切字来源像素变化。
+
+### 0.2.0 release产物
+
+- `versionCode=3 / versionName=0.2.0`；离线`:app:assembleRelease`成功，`app/build/outputs/apk/release/app-release-unsigned.apk`
+  165757472字节，SHA256 `B98C7B2D74E01F489A9F4A33A51AB07A57E4AF5BCD67E1E2BA0F2E908FB1E89F`。
+- aapt2：`versionName='0.2.0'`、`versionCode='3'`、release `bool/show_builtin_samples=()false`；tar：`assets/licenses/**`6项齐全、
+  `assets/samples/**`0项。`app/build/`下debug key临时签名副本安装验证：Home无示例文档，声明页显示`Repdf 0.2.0`。
+  正式发布需生产签名；当前产物仍是unsigned。
+
+## 2026-12-24 第七轮结果：APK内声明页、release移除测试PDF
 
 ### 1. 应用内声明页面
 

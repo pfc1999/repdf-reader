@@ -15,8 +15,10 @@ import com.artifex.mupdf.fitz.StructuredTextWalker
 import com.artifex.mupdf.fitz.StructuredTextWalker.VectorInfo
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.repdf.core.PageContent
+import com.repdf.core.CropMargins
 import com.repdf.core.PageKind
 import com.repdf.core.PagePreprocessSettings
+import com.repdf.core.PageProcessPlan
 import com.repdf.core.RectF
 import com.repdf.core.SourceLine
 import com.repdf.core.SourceObject
@@ -106,6 +108,43 @@ class PdfPageSource(private val path: String) : PageBitmapSource {
         mutex.withLock {
             val raw = renderRawCached(pageIndex, scale)
             PageImageProcessor.apply(raw, settings.planFor(pageIndex + 1))
+        }
+    }
+
+    override suspend fun renderGlyphVariant(
+        pageIndex: Int,
+        scale: Float,
+        binarize: Boolean,
+        threshold: Int,
+        minSpecklePixels: Int,
+    ): Bitmap = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val active = preprocessing.planFor(pageIndex + 1)
+            if (active?.removePage == true) return@withLock renderRawCached(pageIndex, scale)
+            val variant: PageProcessPlan? = if (binarize) {
+                (active ?: PageProcessPlan(
+                    ruleId = null,
+                    margins = CropMargins(),
+                    binarize = true,
+                    threshold = threshold,
+                    minSpecklePixels = minSpecklePixels,
+                )).copy(
+                    binarize = true,
+                    threshold = threshold.coerceIn(0, 255),
+                    minSpecklePixels = minSpecklePixels.coerceAtLeast(0),
+                    removePage = false,
+                )
+            } else {
+                active?.copy(binarize = false, removePage = false)
+            }
+            if (variant == null || !variant.changesImage) return@withLock renderRawCached(pageIndex, scale)
+            val effectiveScale = (scale * 4f).roundToInt().coerceAtLeast(1) / 4f
+            val key = "glyph|$pageIndex|$effectiveScale|${variant.hashCode()}"
+            processedCache.get(key)?.let { return@withLock it }
+            val raw = renderRawCached(pageIndex, effectiveScale)
+            val rendered = PageImageProcessor.apply(raw, variant)
+            processedCache.put(key, rendered)
+            rendered
         }
     }
 

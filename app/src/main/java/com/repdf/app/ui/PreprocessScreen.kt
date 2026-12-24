@@ -62,7 +62,9 @@ import com.repdf.core.CropMargins
 import com.repdf.core.PageProcessPlan
 import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.PageRangeRule
+import com.repdf.core.PageRangeAction
 import com.repdf.core.PageScope
+import com.repdf.core.StandardPdfMode
 import com.repdf.core.RotationCorrection
 import com.repdf.core.RotationCorrectionMode
 import com.repdf.core.planFor
@@ -99,12 +101,17 @@ fun PreprocessScreen(
     var showPreviewJump by remember { mutableStateOf(false) }
     BackHandler(onBack = onCancel)
 
+    val previewRemoved = remember(draft, previewPage) { draft.planFor(previewPage)?.removePage == true }
     val previewState by produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
         previewPage,
         draft,
     ) {
         value = false to null
+        if (previewRemoved) {
+            value = true to null
+            return@produceState
+        }
         delay(140)
         value = true to onPreview(previewPage - 1, draft)
     }
@@ -151,6 +158,8 @@ fun PreprocessScreen(
                 page = previewPage,
                 total = total,
                 plan = selectedPlan,
+                removed = previewRemoved,
+                standardPdfMode = draft.standardPdfMode,
                 ruleOrdinal = selectedRuleIndex + 1,
                 onPageChange = { previewPage = it.coerceIn(1, total) },
                 onRequestJump = { showPreviewJump = true },
@@ -162,7 +171,7 @@ fun PreprocessScreen(
             ) {
                 item {
                     Text(
-                        "规则按添加顺序匹配；同一页被多个范围覆盖时，以先添加的规则为准。每页先做旋转校正，再按旋转后页面宽高的百分比裁切，最后二值化。",
+                        "规则按添加顺序匹配；同一页被多个范围覆盖时，以先添加的规则为准。处理规则先旋转再按百分比裁切，最后二值化；移除规则命中的页面不参与解析、OCR、缓存或展示。页码范围始终按原 PDF 页号填写。",
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = preprocessMuted,
@@ -171,7 +180,7 @@ fun PreprocessScreen(
                 if (draft.rules.isEmpty()) {
                     item {
                         Text(
-                            "尚未添加裁切范围，目前不裁切任何页面。仍可单独启用下方二值化处理整份文档。",
+                            "尚未添加规则，目前不裁切或移除任何页面。仍可单独启用下方二值化处理保留页面。",
                             fontSize = 13.sp,
                             color = preprocessMuted,
                         )
@@ -211,6 +220,12 @@ fun PreprocessScreen(
                         onChange = { draft = draft.copy(binarization = it) },
                     )
                 }
+                item {
+                    StandardPdfModeCard(
+                        mode = draft.standardPdfMode,
+                        onChange = { draft = draft.copy(standardPdfMode = it) },
+                    )
+                }
             }
         }
     }
@@ -234,6 +249,8 @@ private fun PreviewPanel(
     page: Int,
     total: Int,
     plan: PageProcessPlan?,
+    removed: Boolean,
+    standardPdfMode: StandardPdfMode,
     ruleOrdinal: Int,
     onPageChange: (Int) -> Unit,
     onRequestJump: () -> Unit,
@@ -279,6 +296,13 @@ private fun PreviewPanel(
         ) {
             when {
                 !ready -> CircularProgressIndicator(color = Color.White, modifier = Modifier.width(28.dp).height(28.dp))
+                removed -> Text(
+                    "此页命中移除规则\n不会进入 OCR、版面分析、缓存或阅读结果",
+                    color = Color(0xFFE0B080),
+                    fontSize = 14.sp,
+                    lineHeight = 22.sp,
+                    textAlign = TextAlign.Center,
+                )
                 image != null -> Image(
                     bitmap = image,
                     contentDescription = "处理后的第 $page 页预览",
@@ -301,11 +325,15 @@ private fun PreviewPanel(
             )
         }
         if (plan?.binarize == true) parts.add("二值化")
-        val summary = if (plan == null || !plan.changesImage || parts.isEmpty()) {
-            "未应用任何处理"
-        } else {
-            val prefix = if (plan.ruleId != null) "命中规则 $ruleOrdinal" else "全部页面"
-            "$prefix · ${parts.joinToString(" + ")}"
+        if (standardPdfMode == StandardPdfMode.RENDERED_IMAGE) parts.add("标准PDF按图像处理")
+        val summary = when {
+            plan?.removePage == true -> "命中规则 $ruleOrdinal · 移除页面（不参与输出）"
+            (plan == null || !plan.changesImage) && standardPdfMode != StandardPdfMode.RENDERED_IMAGE ->
+                "未应用任何处理"
+            else -> {
+                val prefix = if (plan?.ruleId != null) "命中规则 $ruleOrdinal" else "全部页面"
+                "$prefix · ${parts.joinToString(" + ")}"
+            }
         }
         Text(
             summary,
@@ -391,6 +419,28 @@ private fun RuleCard(
                     )
                 }
             }
+            Text("页面操作", fontSize = 12.sp, color = preprocessMuted, modifier = Modifier.padding(top = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(
+                    selected = rule.action == PageRangeAction.PROCESS,
+                    onClick = { onChange(rule.copy(action = PageRangeAction.PROCESS)) },
+                    label = { Text("裁切/校正后保留", fontSize = 12.sp) },
+                )
+                FilterChip(
+                    selected = rule.action == PageRangeAction.REMOVE,
+                    onClick = { onChange(rule.copy(action = PageRangeAction.REMOVE)) },
+                    label = { Text("移除页面", fontSize = 12.sp) },
+                )
+            }
+            if (rule.action == PageRangeAction.REMOVE) {
+                Text(
+                    "命中的页面在分析前直接移除：不渲染、不 OCR、不写入结果缓存，也不再展示。页码范围仍按原 PDF 的页号计算。",
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = preprocessMuted,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else {
             Text(
                 "页面旋转校正（±45°内，先旋转后裁切）",
                 fontSize = 12.sp,
@@ -474,6 +524,7 @@ private fun RuleCard(
             }
             MarginSlider("右边距", rule.margins.rightPercent) {
                 onChange(rule.copy(margins = rule.margins.copy(rightPercent = it)))
+            }
             }
         }
     }
@@ -566,14 +617,114 @@ private fun PageNumberField(value: Int, totalPages: Int, onValueChange: (Int) ->
 @Composable
 private fun MarginSlider(label: String, value: Int, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+        Text(label, fontSize = 12.sp, modifier = Modifier.width(56.dp))
         Slider(
-            value = value.toFloat(),
-            onValueChange = { onChange(it.roundToInt().coerceIn(0, 40)) },
-            valueRange = 0f..40f,
+            value = value.coerceIn(0, 100).toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(0, 100)) },
+            valueRange = 0f..100f,
             modifier = Modifier.weight(1f),
         )
-        Text("$value%", fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(38.dp))
+        PercentField(value, onChange)
+    }
+}
+
+@Composable
+private fun PercentField(value: Int, onValueChange: (Int) -> Unit) {
+    var text by remember(value) { mutableStateOf(value.toString()) }
+    var focused by remember { mutableStateOf(false) }
+    val parsed = text.toIntOrNull()
+    val valid = parsed != null && parsed in 0..100
+    val shape = RoundedCornerShape(7.dp)
+    BasicTextField(
+        value = text,
+        onValueChange = { replacement ->
+            if (replacement.length <= 3 && replacement.all { it.isDigit() }) {
+                text = replacement
+                val number = replacement.toIntOrNull()
+                if (number != null && number in 0..100) onValueChange(number)
+            }
+        },
+        modifier = Modifier
+            .width(58.dp)
+            .onFocusChanged { state ->
+                if (focused && !state.isFocused) text = value.toString()
+                focused = state.isFocused
+            },
+        singleLine = true,
+        textStyle = TextStyle(
+            color = Color(0xFF2B2721),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        ),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier
+                    .background(Color(0xFFF3E9D8), shape)
+                    .border(
+                        1.dp,
+                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error else Color(0xFFB8A98F),
+                        shape,
+                    )
+                    .padding(vertical = 6.dp, horizontal = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                innerTextField()
+                Text("%", fontSize = 11.sp, color = preprocessMuted)
+            }
+        },
+    )
+}
+
+@Composable
+private fun StandardPdfModeCard(
+    mode: StandardPdfMode,
+    onChange: (StandardPdfMode) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text("标准 PDF（带文本层）处理来源", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "适用于有可用文本层的标准 PDF；扫描件仍按图像/OCR 流程处理。",
+                fontSize = 12.sp,
+                color = preprocessMuted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                FilterChip(
+                    selected = mode == StandardPdfMode.SOURCE_TEXT,
+                    onClick = { onChange(StandardPdfMode.SOURCE_TEXT) },
+                    label = { Text("从源文件处理", fontSize = 12.sp) },
+                )
+                FilterChip(
+                    selected = mode == StandardPdfMode.RENDERED_IMAGE,
+                    onClick = { onChange(StandardPdfMode.RENDERED_IMAGE) },
+                    label = { Text("从字体渲染图像处理", fontSize = 12.sp) },
+                )
+            }
+            Text(
+                if (mode == StandardPdfMode.SOURCE_TEXT) {
+                    "优先直接读取 PDF 原生文字并保留字体、粗斜体与位置。若该页命中裁切、旋转或二值化处理规则，为正确应用像素处理仍会自动转为图像处理；移除规则命中的页面始终优先移除。"
+                } else {
+                    "即使没有裁切/旋转/二值化规则，也先把标准 PDF 按字体渲染成整页图像，再走 OCR 与切割字符拼接（较慢）。适合希望有文本层的页面也统一使用图像字形处理的场景；移除规则仍优先。"
+                },
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = preprocessMuted,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
 }
 
@@ -593,7 +744,7 @@ private fun BinarizationCard(
                 Column(Modifier.weight(1f)) {
                     Text("二值化", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "亮度不高于阈值的像素变黑，其余变白；开启后应用于全文所有页面。",
+                        "亮度不高于阈值的像素变黑，其余变白；开启后应用于所有保留页面（已移除页面不处理）。",
                         fontSize = 12.sp,
                         color = preprocessMuted,
                     )

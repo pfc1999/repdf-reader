@@ -1,4 +1,4 @@
-Repdf 0.1.1 — APK 随包第三方组件清单
+Repdf 0.2.0 — APK 随包第三方组件清单
 
 本清单来自 releaseRuntimeClasspath 解析结果，共 115 个坐标（含 2 个版本约束 BOM）。
 格式：模块  版本  引入关系  许可证

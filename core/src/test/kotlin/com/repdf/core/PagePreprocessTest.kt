@@ -80,6 +80,51 @@ class PagePreprocessTest {
     }
 
     @Test
+    fun `margins accept the full zero to one hundred percent range and retain one pixel`() {
+        val leftOnly = CropMargins(leftPercent = 100).toPixelCrop(100, 50)
+        assertEquals(PixelCrop(left = 99, top = 0, right = 100, bottom = 50), leftOnly)
+        val topOnly = CropMargins(topPercent = 100).toPixelCrop(100, 50)
+        assertEquals(PixelCrop(left = 0, top = 49, right = 100, bottom = 50), topOnly)
+        val conflicting = CropMargins(topPercent = 100, bottomPercent = 100, leftPercent = 100, rightPercent = 100)
+            .toPixelCrop(100, 50)
+        assertEquals(1, conflicting.width)
+        assertEquals(1, conflicting.height)
+        assertTrue(conflicting.left >= 0 && conflicting.top >= 0)
+        assertTrue(conflicting.right <= 100 && conflicting.bottom <= 50)
+    }
+
+    @Test
+    fun `remove rule wins before later rules and binarization and never changes pixels`() {
+        val remove = PageRangeRule(
+            id = 11, startPage = 2, endPage = 6, scope = PageScope.EVEN,
+            action = PageRangeAction.REMOVE, margins = CropMargins(topPercent = 100),
+        )
+        val later = PageRangeRule(id = 12, startPage = 1, endPage = 8)
+        val settings = PagePreprocessSettings(
+            rules = listOf(remove, later),
+            binarization = BinarizationConfig(enabled = true),
+        )
+        assertFalse(settings.planFor(1)!!.removePage)
+        val removed = settings.planFor(4)!!
+        assertEquals(11L, removed.ruleId)
+        assertTrue(removed.removePage)
+        assertFalse(removed.hasCrop)
+        assertFalse(removed.changesImage)
+        assertEquals(12L, settings.planFor(3)!!.ruleId)
+        assertFalse(settings.planFor(3)!!.removePage)
+    }
+
+    @Test
+    fun `standard PDF defaults to source text and can opt into rendered image processing`() {
+        assertEquals(StandardPdfMode.SOURCE_TEXT, PagePreprocessSettings().standardPdfMode)
+        assertEquals(
+            StandardPdfMode.RENDERED_IMAGE,
+            PagePreprocessSettings(standardPdfMode = StandardPdfMode.RENDERED_IMAGE).standardPdfMode,
+        )
+        assertEquals(GlyphDisplayMode.ORIGINAL_IMAGE, GlyphDisplayMode.entries.first())
+    }
+
+    @Test
     fun `binary threshold separates ink from paper and removes small components`() {
         // 9x5 image: one 4-pixel component, one isolated 1-pixel speck, one 5-pixel bar.
         val luma = IntArray(9 * 5) { 230 }

@@ -19,6 +19,7 @@ import com.repdf.app.pdf.PdfPageSource
 import com.repdf.app.render.CropLoader
 import com.repdf.core.DocumentAnalyzer
 import com.repdf.core.DocumentLayout
+import com.repdf.core.GlyphDisplayMode
 import com.repdf.core.PageContent
 import com.repdf.core.PagePreprocessSettings
 import com.repdf.core.ReflowBuilder
@@ -56,12 +57,16 @@ data class ReaderSettings(
     val theme: ReaderTheme = ReaderTheme.PAPER,
     val removePaperBackground: Boolean = true,
     val preprocess: PagePreprocessSettings = PagePreprocessSettings(),
+    /** How scanned/OCR cut glyphs are painted; analysis/OCR input is unchanged. */
+    val glyphDisplay: GlyphDisplayMode = GlyphDisplayMode.ORIGINAL_IMAGE,
 )
 
 data class ReaderUiState(
     val loading: Boolean = true,
     val donePages: Int = 0,
     val totalPages: Int = 0,
+    /** Physical pages in the original PDF before any REMOVE rules; used by the rule editor. */
+    val sourcePageCount: Int = 0,
     val stage: String = "",
     val error: String? = null,
     val document: ReflowDocument? = null,
@@ -152,6 +157,7 @@ class ReaderViewModel(
                     loading = false,
                     processing = false,
                     totalPages = source.pageCount,
+                    sourcePageCount = source.pageCount,
                     awaitingPreprocess = true,
                 )
             } catch (cancelled: CancellationException) {
@@ -185,7 +191,13 @@ class ReaderViewModel(
             session = newSession
             try {
                 val total = newSession.initialize(path, currentSettings.preprocess)
-                _state.update { it.copy(totalPages = total, stage = "准备本地缓存") }
+                _state.update {
+                    it.copy(
+                        totalPages = total,
+                        sourcePageCount = newSession.originalPageSource?.pageCount ?: total,
+                        stage = "准备本地缓存",
+                    )
+                }
                 val ticket = withContext(Dispatchers.IO) {
                     DocumentCache.beginFresh(
                         getApplication(), path, documentTitle, currentSettings.preprocess, total,
@@ -239,9 +251,10 @@ class ReaderViewModel(
                 val initialLoader = withContext(Dispatchers.Default) { CropLoader(cached.source, cached.pageMetas) }
                 cropLoader = initialLoader
                 _state.value = ReaderUiState(
-                    loading = cached.pageMetas.isEmpty(),
+                    loading = cached.pageMetas.isEmpty() && !cached.isComplete,
                     donePages = cached.pageMetas.size,
                     totalPages = cached.totalPages,
+                    sourcePageCount = cached.sourcePageCount,
                     stage = if (cached.isComplete) "" else "从缓存恢复已就绪页面，继续解析",
                     document = cached.document.takeIf { cached.pageMetas.isNotEmpty() },
                     layout = cached.layout.takeIf { cached.pageMetas.isNotEmpty() },
@@ -260,6 +273,9 @@ class ReaderViewModel(
                 session = newSession
                 val total = newSession.initialize(path, cached.preprocess)
                 if (total != cached.totalPages) error("缓存页数与源文件不一致")
+                _state.update {
+                    it.copy(sourcePageCount = newSession.originalPageSource?.pageCount ?: it.sourcePageCount)
+                }
                 val liveSource = newSession.currentPageSource ?: error("页面渲染器初始化失败")
                 val liveLoader = withContext(Dispatchers.Default) { CropLoader(liveSource, cached.pageMetas) }
                 cropLoader = liveLoader
@@ -313,6 +329,9 @@ class ReaderViewModel(
                 }
                 val actualTotal = newSession.initialize(path, ticket.preprocessing)
                 if (actualTotal != total) error("缓存页数与源文件不一致")
+                _state.update {
+                    it.copy(sourcePageCount = newSession.originalPageSource?.pageCount ?: total)
+                }
                 val source = newSession.currentPageSource ?: error("页面渲染器初始化失败")
                 val pages = ArrayList<PageContent>().apply { resumed?.let { addAll(it.pageContents) } }
                 val metas = ArrayList<PageMeta>().apply { resumed?.let { addAll(it.pageMetas) } }
@@ -502,10 +521,14 @@ class ReaderViewModel(
 
     /** Preview uses the original render plus the same bitmap processor as the actual pipeline. */
     suspend fun previewProcessed(pageIndex: Int, settings: PagePreprocessSettings): ImageBitmap? {
-        val source = session?.currentPageSource ?: cachedSource ?: previewSource ?: return null
-        val meta = _state.value.pageMetas.getOrNull(pageIndex)
+        // Rule editing always uses original PDF page numbers, before REMOVE
+        // mapping. Never feed a logical kept-page index to the preview source.
+        val source: PdfPageSource = session?.originalPageSource
+            ?: cachedSource?.originalPageSource()
+            ?: previewSource
+            ?: return null
         return try {
-            val scale = meta?.analysisScale ?: previewScale(source, pageIndex) ?: return null
+            val scale = previewScale(source, pageIndex) ?: return null
             withContext(Dispatchers.Default) {
                 source.renderPreview(pageIndex, scale, settings).asImageBitmap()
             }

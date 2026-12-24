@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.repdf.app.pdf.PageMeta
 import com.repdf.app.pdf.PageBitmapSource
 import com.repdf.core.OcrToken
+import com.repdf.core.BinarizationConfig
+import com.repdf.core.GlyphDisplayMode
 import com.repdf.core.RectF
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,6 +51,8 @@ class CropLoader(
         tokens: List<OcrToken>,
         removePaper: Boolean,
         invert: Boolean,
+        displayMode: GlyphDisplayMode = GlyphDisplayMode.ORIGINAL_IMAGE,
+        binarization: BinarizationConfig = BinarizationConfig(),
     ): List<TokenCrop?> = withContext(Dispatchers.Default) {
         val result = arrayOfNulls<TokenCrop>(tokens.size)
         for ((index, token) in tokens.withIndex()) {
@@ -63,6 +67,10 @@ class CropLoader(
                 append((crop.right * 10).roundToInt()).append(',')
                 append((crop.bottom * 10).roundToInt()).append('|')
                 append(removePaper).append('|').append(invert)
+                append('|').append(displayMode)
+                if (displayMode == GlyphDisplayMode.BINARY) {
+                    append('|').append(binarization.threshold).append('|').append(binarization.minSpecklePixels)
+                }
             }
             val cached = tokenCache.get(key)
             if (cached != null) {
@@ -70,7 +78,13 @@ class CropLoader(
                 continue
             }
 
-            val pageBitmap = source.renderPage(token.pageIndex, meta.analysisScale)
+            val pageBitmap = source.renderGlyphVariant(
+                pageIndex = token.pageIndex,
+                scale = scale,
+                binarize = displayMode == GlyphDisplayMode.BINARY,
+                threshold = binarization.threshold,
+                minSpecklePixels = binarization.minSpecklePixels,
+            )
             val left = floor(crop.left * scale).toInt().coerceIn(0, max(0, pageBitmap.width - 1))
             val top = floor(crop.top * scale).toInt().coerceIn(0, max(0, pageBitmap.height - 1))
             val right = ceil(crop.right * scale).toInt().coerceIn(left + 1, pageBitmap.width)

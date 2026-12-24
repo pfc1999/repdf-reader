@@ -17,6 +17,9 @@ import com.repdf.core.ReflowBuilder
 import com.repdf.core.ReflowDocument
 import com.repdf.core.RectF
 import com.repdf.core.RotationCorrectionMode
+import com.repdf.core.PageRangeAction
+import com.repdf.core.StandardPdfMode
+import com.repdf.core.planFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -331,7 +334,9 @@ object DocumentCache {
                 pageFiles[index] = File(chunkDir, "page_%04d.png".format(index))
             }
         }
-        val source = CachedPageSource(loaded.sourceFile.absolutePath, loaded.pageMetas, pageFiles)
+        val source = CachedPageSource(loaded.sourceFile.absolutePath, loaded.pageMetas, pageFiles, loaded.preprocessing)
+        val sourcePageCount = runCatching { source.originalPageSource().pageCount }
+            .getOrNull() ?: gen.totalPages
         CachedDocument(
             summary = summaryOf(manifest, dir),
             document = document,
@@ -342,6 +347,7 @@ object DocumentCache {
             source = source,
             generationId = gen.id,
             totalPages = gen.totalPages,
+            sourcePageCount = sourcePageCount,
             completedPages = gen.completedPages,
             isComplete = gen.status == CacheGenerationStatus.COMPLETE && gen.completedPages == gen.totalPages,
         )
@@ -450,12 +456,14 @@ object DocumentCache {
     private fun describeProcessing(settings: PagePreprocessSettings): String {
         val parts = ArrayList<String>()
         val activeRules = settings.rules.count {
-            it.margins != CropMargins() || it.rotation.mode != RotationCorrectionMode.OFF
+            it.action == PageRangeAction.REMOVE || it.margins != CropMargins() ||
+                it.rotation.mode != RotationCorrectionMode.OFF
         }
-        if (activeRules > 0) parts.add("$activeRules 条处理规则")
+        if (activeRules > 0) parts.add("$activeRules 条规则")
         if (settings.binarization.enabled) {
             parts.add("二值化 ${settings.binarization.threshold}/污点 ${settings.binarization.minSpecklePixels}px")
         }
+        if (settings.standardPdfMode == StandardPdfMode.RENDERED_IMAGE) parts.add("标准PDF按图像")
         return if (parts.isEmpty()) "原样识别" else parts.joinToString(" · ")
     }
 
@@ -615,12 +623,14 @@ class CachedPageSource(
     private val sourcePath: String,
     private val metas: List<PageMeta>,
     private val pageFiles: Map<Int, File>,
+    private val preprocessing: PagePreprocessSettings = PagePreprocessSettings(),
 ) : PageBitmapSource {
     private val metaByPage = metas.associateBy { it.pageIndex }
     private val cache = object : LruCache<Int, Bitmap>(64 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
     }
     private var original: PdfPageSource? = null
+    private var logicalPhysicalPages: IntArray? = null
 
     override suspend fun renderPage(pageIndex: Int, scale: Float): Bitmap {
         metaByPage[pageIndex] ?: throw IOException("missing cached page $pageIndex")
@@ -655,8 +665,39 @@ class CachedPageSource(
         scale: Float,
         settings: PagePreprocessSettings,
     ): Bitmap {
-        val live = original ?: PdfPageSource(sourcePath).also { original = it }
-        return live.renderPreview(pageIndex, scale, settings)
+        val live = liveOriginal()
+        return live.renderPreview(physicalIndex(live, pageIndex), scale, settings)
+    }
+
+    override suspend fun renderGlyphVariant(
+        pageIndex: Int,
+        scale: Float,
+        binarize: Boolean,
+        threshold: Int,
+        minSpecklePixels: Int,
+    ): Bitmap {
+        val live = liveOriginal()
+        return live.renderGlyphVariant(
+            physicalIndex(live, pageIndex), scale, binarize, threshold, minSpecklePixels,
+        )
+    }
+
+    /** Original physical PDF for previews indexed by original page number. */
+    fun originalPageSource(): PdfPageSource = liveOriginal()
+
+    private fun liveOriginal(): PdfPageSource {
+        return original ?: PdfPageSource(sourcePath).also {
+            it.preprocessing = preprocessing
+            original = it
+        }
+    }
+
+    private fun physicalIndex(live: PdfPageSource, logicalPageIndex: Int): Int {
+        val mapping = logicalPhysicalPages ?: (0 until live.pageCount)
+            .filter { physical -> preprocessing.planFor(physical + 1)?.removePage != true }
+            .toIntArray()
+            .also { logicalPhysicalPages = it }
+        return mapping.getOrElse(logicalPageIndex) { logicalPageIndex }
     }
 
     override fun close() {
@@ -666,6 +707,7 @@ class CachedPageSource(
         } catch (_: Throwable) {
         }
         original = null
+        logicalPhysicalPages = null
     }
 }
 
@@ -751,6 +793,7 @@ data class CachedDocument(
     val source: CachedPageSource,
     val generationId: String,
     val totalPages: Int,
+    val sourcePageCount: Int = totalPages,
     val completedPages: Int,
     val isComplete: Boolean,
 )

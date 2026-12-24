@@ -23,4 +23,16 @@ interface PageBitmapSource : Closeable {
         scale: Float,
         settings: PagePreprocessSettings,
     ): Bitmap
+
+    /**
+     * Same rotation/crop geometry as the active page, but optionally binarized
+     * for glyph concatenation display. Used only for painting OCR cut glyphs.
+     */
+    suspend fun renderGlyphVariant(
+        pageIndex: Int,
+        scale: Float,
+        binarize: Boolean,
+        threshold: Int,
+        minSpecklePixels: Int,
+    ): Bitmap
 }

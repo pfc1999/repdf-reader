@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -85,6 +86,7 @@ import com.repdf.core.TextAlignment
 import com.repdf.core.TokenFlowEngine
 import com.repdf.core.CropBlockContent
 import com.repdf.core.PagePreprocessSettings
+import com.repdf.core.GlyphDisplayMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,7 +175,7 @@ private fun ReaderScreen(
     if (showPreprocess || setupMode) {
         PreprocessScreen(
             initialSettings = state.settings.preprocess,
-            pageCount = if (setupMode) state.totalPages else state.totalPages.coerceAtLeast(state.pageMetas.size),
+            pageCount = state.sourcePageCount.coerceAtLeast(state.totalPages).coerceAtLeast(1),
             onCancel = {
                 if (setupMode) {
                     onCancelPreprocessSetup()
@@ -235,6 +237,10 @@ private fun ReaderScreen(
             when {
                 state.error != null -> ErrorView(state.error, onRetry, onBack, foreground)
                 state.loading -> LoadingView(state)
+                !state.processing && state.totalPages == 0 && document == null -> EmptyDocumentView(
+                    foreground = foreground,
+                    onOpenPreprocess = { showPreprocess = true },
+                )
                 inDebug && state.layout != null && cropLoader != null -> DebugOverlay(
                     state = state,
                     cropLoader = cropLoader,
@@ -261,6 +267,32 @@ private fun ReaderScreen(
             },
             onDismiss = { showSettings = false },
         )
+    }
+}
+
+@Composable
+private fun EmptyDocumentView(
+    foreground: Color,
+    onOpenPreprocess: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("所有页面已被移除", color = foreground, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "当前预处理规则移除了原 PDF 的全部页面，因此没有可排版或展示的内容。缓存已按 0 页完成，不会运行 OCR。",
+            color = foreground.copy(alpha = 0.7f),
+            fontSize = 14.sp,
+            lineHeight = 22.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        OutlinedButton(onClick = onOpenPreprocess) {
+            Text("调整移除规则")
+        }
     }
 }
 
@@ -463,12 +495,12 @@ private fun BlockView(
     val isHeading = block.kind == ReflowBlockType.HEADING
     val isCaption = block.kind == ReflowBlockType.CAPTION
     val isAtomic = block.kind == ReflowBlockType.FIGURE || block.kind == ReflowBlockType.TABLE || block.kind == ReflowBlockType.FORMULA
-    val titleRatio = settings.headingScale.coerceIn(1.05f, 1.8f)
+    val titleRatio = settings.headingScale.coerceIn(1.0f, 2.0f)
     val headingScale = when (block.headingLevel ?: 3) {
         1 -> titleRatio
         2 -> 1f + (titleRatio - 1f) * 0.62f
         3 -> 1f + (titleRatio - 1f) * 0.34f
-        else -> 1.04f + (titleRatio - 1f) * 0.25f
+        else -> 1f + (titleRatio - 1f) * 0.25f
     }
     val sizeSp = when {
         isHeading -> baseSp * headingScale
@@ -614,9 +646,18 @@ private fun OcrFlowText(
             block.id,
             removePaper,
             invert,
+            settings.glyphDisplay,
+            settings.preprocess.binarization.threshold,
+            settings.preprocess.binarization.minSpecklePixels,
         ) {
             value = withContext(Dispatchers.Default) {
-                cropLoader.loadTokenCrops(content.tokens, removePaper = removePaper, invert = invert)
+                cropLoader.loadTokenCrops(
+                    content.tokens,
+                    removePaper = removePaper,
+                    invert = invert,
+                    displayMode = settings.glyphDisplay,
+                    binarization = settings.preprocess.binarization,
+                )
             }
         }
         val firstIndentPx = glyphPx * block.firstLineIndentEm
@@ -735,14 +776,17 @@ private fun SettingsDialog(
             TextButton(onClick = onDismiss) { Text("完成") }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(
                     onClick = onOpenPreprocess,
                     enabled = preprocessEnabled,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (preprocessEnabled) "页面预处理：裁切 / 旋转 / 二值化 / 污点清理"
+            if (preprocessEnabled) "页面预处理：裁切 / 旋转 / 移除页面 / 二值化 / 标准PDF来源"
                         else "页面预处理（等待当前文档解析完成）",
                         fontSize = 13.sp,
                     )
@@ -769,10 +813,10 @@ private fun SettingsDialog(
                     fontSize = 14.sp,
                 )
                 Slider(
-                    value = settings.headingScale,
+                    value = settings.headingScale.coerceIn(1f, 2f),
                     onValueChange = { value -> onUpdate { it.copy(headingScale = value) } },
-                    valueRange = 1.05f..1.8f,
-                    steps = 14,
+                    valueRange = 1f..2f,
+                    steps = 19,
                 )
                 Text("阅读背景", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
                 Row(
@@ -804,6 +848,30 @@ private fun SettingsDialog(
                         onCheckedChange = { value -> onUpdate { it.copy(removePaperBackground = value) } },
                     )
                 }
+                Text("OCR 切字显示", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GlyphDisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.glyphDisplay == mode,
+                            onClick = { onUpdate { it.copy(glyphDisplay = mode) } },
+                            label = {
+                                Text(
+                                    if (mode == GlyphDisplayMode.BINARY) "二值化" else "原始图像",
+                                    fontSize = 12.sp,
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(
+                    "仅改变扫描/OCR 切割字符的显示来源，不改变 OCR 输入，也不会重新解析。二值化使用预处理中的阈值和最小污点面积；原生矢量文字不受此项影响。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = Color(0xFF8A7C68),
+                )
             }
         },
     )
