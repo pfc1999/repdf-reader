@@ -28,10 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.repdf.app.R
+
+private const val REPOSITORY_URL = "https://github.com/pfc1999/repdf-reader"
 
 @Composable
 fun HomeScreen(
@@ -50,6 +53,7 @@ fun HomeScreen(
     val ink = Color(0xFF2B2721)
     val muted = Color(0xFF6B5A45)
     val showSamples = LocalContext.current.resources.getBoolean(R.bool.show_builtin_samples)
+    val uriHandler = LocalUriHandler.current
 
     Column(
         modifier = Modifier
@@ -135,6 +139,12 @@ fun HomeScreen(
             fontSize = 12.sp,
             color = muted.copy(alpha = 0.8f),
         )
+        TextButton(onClick = { runCatching { uriHandler.openUri(REPOSITORY_URL) } }) {
+            Text(
+                "项目源代码 · GitHub · pfc1999/repdf-reader",
+                fontSize = 12.sp,
+            )
+        }
         if (busy) {
             Spacer(Modifier.height(16.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
