@@ -213,6 +213,14 @@ SHA-256 供下一次升级核对。签名后不要再运行 zipalign 或修改 A
 - 发布提交/tag：`920aaa59d54040323987dc8aee5b9870b4d4f0db`，标签 `v0.2.0`。
 - 成功工作流：CI #4、Release #4；Release 用时约 4 分 16 秒。
 
+归档时 0.2.1 的发布记录：
+
+- Release：<https://github.com/pfc1999/repdf-reader/releases/tag/v0.2.1>，附件 `repdf-0.2.1-release.apk`（约 158 MB）与 `SHA256SUMS.txt`。
+- GitHub 显示的 APK asset SHA-256：`c78b06f7e2fd5a9befdff9218d78c6a2d31fce9ee1f60f547175b8b343b6728b`；
+  已下载 `SHA256SUMS.txt` 并确认同一行哈希与 APK 文件名一致。
+- 发布提交/tag：`634bd12f711cb6f2a2a804b5b2057011944efbe8`，annotated tag `v0.2.1`（tag object `357f6e5`）。
+- 成功工作流：CI #5（run 51614224044）、Release #5（run 51616316183）；Release 用时 **2 分 22 秒**。
+
 ## 9. 故障处理与本次首次发布教训
 
 | 现象 | 根因 | 处理 |

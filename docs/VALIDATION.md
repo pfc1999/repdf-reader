@@ -37,7 +37,10 @@
   0 failures/0 errors/0 skipped。第一次设备任务遇到模拟器进程已退出（No connected devices），重启
   `repdf_api35`后完整重跑通过；不记录为代码失败。
 - 发布动作：提交/推送`main`后等CI成功以缓存Gradle依赖，再推`v0.2.1`标签；Release工作流在ubuntu-latest
-  构建、生产密钥签名、apksigner验签并创建GitHub Release。成功结果以GitHub Actions/Releases页面及最终提交为准。
+  构建、生产密钥签名、apksigner验签并创建GitHub Release。**已成功**：CI #5和Release #5完成，Release用时
+  2分22秒；Release页含`repdf-0.2.1-release.apk`（约158MB）、`SHA256SUMS.txt`及两个源码包。APK的GitHub
+  asset SHA-256为`c78b06f7e2fd5a9befdff9218d78c6a2d31fce9ee1f60f547175b8b343b6728b`，下载的SHA256SUMS.txt
+  与APK文件名/哈希一致。标签v0.2.1指向提交634bd12。
 
 ## 2026-12-24 第九轮结果（0.2.0）：段落接续与孤立列表纠错
 

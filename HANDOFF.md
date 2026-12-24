@@ -155,7 +155,11 @@
 > - 全量回归：core **58/58**、app JVM **4/4**、API35设备 **12/12**，设备报告时间**122.44秒**，0失败。
 >   首次connected任务因模拟器进程已退出报No connected devices，重新启动repdf_api35后全量通过（非测试失败）。
 > - 发布按`docs/RELEASING.md`：提交并推main→等CI成功（预热Gradle cache）→push annotated tag v0.2.1→
->   Release工作流签名/验证/发布。不要移动已发布v0.2.0。
+>   Release工作流签名/验证/发布。**已成功发布**：CI #5成功，Release #5用时2分22秒；v0.2.1 Release含
+>   `repdf-0.2.1-release.apk`（约158MB）和`SHA256SUMS.txt`，APK SHA256
+>   `c78b06f7e2fd5a9befdff9218d78c6a2d31fce9ee1f60f547175b8b343b6728b`与校验文件一致。v0.2.1指向634bd12。
+>   不要移动已发布v0.2.0/v0.2.1。期间GitHub直连网络短暂不稳定，单次通过用户提供的本机代理`127.0.0.1:7890`
+>   完成标签推送；不要把代理配置写入仓库或Secrets。
 
 > **2026-12-24 第九轮（历史，0.2.0 / versionCode 3）：段落接续与孤立列表纠错**
 > - `LayoutBlock/ReflowBlock` 增 `lastLineNearlyFull`（默认false）。`PageAnalyzer.isNearlyFullLine` 用几何而非字符数：
