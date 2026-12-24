@@ -11,3 +11,16 @@ dist/
 analyze_samples.py
 extract_imgs.py
 inspect_pdf.py
+
+# Local release signing material and generated distributables. Never commit
+# production keys or passwords; CI receives them from encrypted secrets.
+*.p12
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab
+*.idsig
+*.log
+.env
+.env.*

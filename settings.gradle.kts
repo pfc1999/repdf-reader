@@ -5,6 +5,12 @@ pluginManagement {
         maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
         maven { url = uri("https://repo.huaweicloud.com/repository/maven") }
         maven { url = uri("https://mirrors.cloud.tencent.com/nexus/repository/maven-public/") }
+        // Public GitHub runners may not reach every domestic mirror reliably.
+        // Keep upstream repositories as a last-resort fallback; local builds
+        // still prefer the mirrors above and continue to support --offline.
+        google()
+        mavenCentral()
+        gradlePluginPortal()
     }
 }
 
@@ -30,6 +36,9 @@ dependencyResolutionManagement {
         // MuPDF's prebuilt Android artifact (fitz AAR) is hosted by Artifex.
         // A local copy under .toolchain/maven avoids this slow host.
         maven { url = uri("https://maven.ghostscript.com") }
+        // Fallback for GitHub-hosted CI; mirrors above remain first priority.
+        google()
+        mavenCentral()
     }
 }
 

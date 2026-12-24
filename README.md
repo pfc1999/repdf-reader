@@ -5,6 +5,16 @@ OCR 不负责重新打字，只负责给出字符/词的位置和读序；最终
 文字片段（token），在新行宽下缩放、切割、拼接。有可用文本层的原生 PDF 则走混合渲染：
 文字用 Compose 矢量重排，公式/表格/图片用原页裁切。
 
+## 版本与下载
+
+当前版本 **0.2.0**（`versionCode = 3`），支持 Android 8.0/API 26 及以上，内置四套 ABI 的 MuPDF、ONNX Runtime
+与 ML Kit OCR 运行库。正式安装包由 `.github/workflows/release.yml` 在推送 `v*` 标签时从对应源码构建，
+使用仓库 Secrets 中的生产密钥签名并发布到 GitHub Releases；同时保留 SHA-256 校验文件。发布与签名配置步骤见
+[docs/RELEASING.md](docs/RELEASING.md) 和 [tools/sign-release.ps1](tools/sign-release.ps1)。
+
+这是一个可工作的 MVP：复杂扫描件仍可能受 OCR、公式识别和版面模型准确率影响；离线性能与内存占用取决于设备。
+所有 PDF 处理均在设备本地完成，应用没有网络权限，不上传文档。
+
 ## 技术栈
 
 | 层 | 选型 |
@@ -197,6 +207,7 @@ tools/validation/                     页面渲染 + Windows OCR + TSV 生成脚
 
 ## 许可证与合规
 
+- **Repdf 自有源码采用 GNU AGPL-3.0 发布**，全文见 [LICENSE](LICENSE)，第三方归属说明见 [NOTICE](NOTICE)。
 - **MuPDF 采用 AGPL-3.0 或 Artifex 商业许可**（本仓库使用 `com.artifex.mupdf:fitz`）。
   若分发闭源应用，需要向 Artifex 购买商业许可，或履行 AGPL 的开源义务。
 - ML Kit 受 Google 的 ML Kit 条款约束（模型随 APK 打包，离线运行）。
@@ -209,12 +220,14 @@ tools/validation/                     页面渲染 + Windows OCR + TSV 生成脚
 
 ## 示例与测试
 
-- 核心单元测试位于 `core/src/test/kotlin/com/repdf/core/`（50 个），覆盖：
+- 核心单元测试位于 `core/src/test/kotlin/com/repdf/core/`（58 个），覆盖：
   双栏读序、通栏标题、跨栏图打断；标题/段落/缩进/悬挂缩进；图注绑定与引用组；页眉页脚过滤；
   OCR 表格检测；块级公式检测；CJK/中英混排元素切分 token；跨页合并；token 换行/标点禁则/避头尾 push-out/居中；
   版面模型提示（标题/图注/表格/公式/式号/行内公式忽略/低置信度忽略）；预处理规则优先级/奇偶范围/百分比裁切/
   二值化阈值与8连通污点过滤；旋转配置优先级/±45°限制、水平投影倾斜估计（正立、顺时针/逆时针带符号修正）。
-  另有 `app/src/test/.../GlyphAlignmentTest.kt` 2 个 JVM 字形对齐单测。
+  另有 app JVM 单测 4 个：`GlyphAlignmentTest.kt` 2 个字形对齐测试，以及 `ReaderSettingsTest.kt`
+  2 个标题/标准PDF/切字显示默认值测试。API35 模拟器另有 12 个设备端测试，覆盖真实 OCR/缓存/标准PDF来源/
+  移除页码范围等完整流水线。
 - 运行示例：仅 debug 构建首页点击“低质扫描件”或“带表格公式”即可（测试文件位于 `app/src/debug/assets/samples/`，复制到缓存）；
   release 不包含 `assets/samples/**` 且首页用 `show_builtin_samples=false` 隐藏示例区，只保留用户选择文件入口。
   `带表格公式.pdf` 没有文本层但内容清晰的页面会全部走 OCR + 裁切 token 路径，适合观察混合渲染与

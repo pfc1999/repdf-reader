@@ -1,0 +1,28 @@
+Repdf
+Copyright (C) 2026 Repdf contributors
+
+Unless a file says otherwise, Repdf's original source code is licensed under
+the GNU Affero General Public License, version 3. See LICENSE.
+
+Third-party components remain under their own licenses and terms. In
+particular:
+
+* MuPDF (com.artifex.mupdf:fitz) is licensed under the GNU Affero General
+  Public License or an Artifex commercial license. The prebuilt AAR is kept
+  in offline-maven/ for reproducible offline builds.
+* Google ML Kit and its bundled OCR models are subject to Google's ML Kit
+  Terms of Service and include Google's own third-party notices. They are not
+  relicensed by Repdf's LICENSE.
+* ONNX Runtime is under the MIT License.
+* PP-DocLayout-S is distributed under Apache-2.0 according to its upstream
+  model card.
+* The remaining AndroidX, Jetpack Compose, Kotlin, coroutines and Google
+  runtime components retain their respective licenses and notices.
+
+The authoritative engineering inventory, native/model findings and compliance
+notes are in docs/THIRD_PARTY_LIBRARIES.md. The application also exposes an
+offline "Open source and third-party notices" screen with the corresponding
+license texts and metadata.
+
+This NOTICE is informational and does not replace the full terms of any
+license or service agreement.

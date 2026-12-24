@@ -1,12 +1,12 @@
 # Repdf 交接文档（换设备 / 下一次会话先读）
 
-最后更新：2026-12-23（Asia/Shanghai）
-源码目录（当前机器）：`D:\WORKSPACE\repdf`
-当前版本：`0.1.1`（`versionCode = 2`）
+最后更新：2026-12-24（Asia/Shanghai）
+源码目录：克隆得到的仓库根目录（以下用 `<repo>` 表示）
+当前版本：`0.2.0`（`versionCode = 3`）
 
-> 环境更新（2026-12-22）：当前机器已安装 Android Studio Rabbit 2 2026.2.2 Patch 3
-> （`D:\APP\Android\Android Studio`）。开发工具已整理到稳定路径：Android SDK
-> `C:\Users\YAOLINR\AppData\Local\Android\Sdk`、JDK 17 `D:\APP\Android\jdk-17`；
+> 环境记录（2026-12-22，以下为原开发机配置；公开环境请用环境变量或本机 SDK/JDK 路径）：
+> Android Studio Rabbit 2 2026.2.2 Patch 3；开发工具已整理到稳定路径：Android SDK
+> `%LOCALAPPDATA%\Android\Sdk`、JDK 17（示例路径 `D:\APP\Android\jdk-17`）；
 > `local.properties`、项目 Gradle JDK 和用户环境变量已指向这些路径。已用项目 wrapper
 > 离线构建成功并重新执行 `:core:test`（27 个通过）。同日补装 Android Emulator 37.3.10、
 > `system-images;android-35;default;x86_64`，创建 AVD `repdf_api35`（Pixel 6，Android 15/API 35）；
@@ -534,7 +534,7 @@ adb devices                      # 确认设备已授权
 
 ## 10. 给下一个代理的最短开场
 
-“先读 `HANDOFF.md` 和 `docs/VALIDATION.md`。源码在 `D:\WORKSPACE\repdf`；用 JDK 17 + Android SDK 35 构建，
-AVD 为 `repdf_api35`（API 35 x86_64，WHPX 可用）。模拟器需带窗口运行；设备测试 3/3 通过。
-已完成 `带表格公式.pdf` 逐字裁切、英文词间距、段内字号统一、标题合并与比例滑块；下一步处理残留的
-OCR 英文碎片/段落阈值，再跑真机验收。”
+“先读 `README.md`、`HANDOFF.md` 和 `docs/VALIDATION.md`。源码在仓库根目录 `<repo>`；用 JDK 17 + Android SDK 35 构建，
+AVD 为 `repdf_api35`（API 35 x86_64）。当前版本 0.2.0；JVM 回归 core 58/58、app 4/4，设备端 12/12。
+README、VALIDATION 与最近几轮 HANDOFF 覆盖了段落接续/列表、页面移除、标准PDF来源、切字显示、第三方声明和
+release 自动签名/发布流程；下一步是配置 GitHub 远端与发布 Secrets，再推分支/标签并验收签名产物。”
