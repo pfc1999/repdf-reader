@@ -23,7 +23,27 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-24 第八轮，0.2.0）：标题比例、移除页、边距、标准PDF来源、切字显示
+## 最新结果（2026-12-24 第九轮，版本保持0.2.0）：段落接续与孤立列表纠错
+
+- **满行/近满行未终止续段**：`PageAnalyzer.isNearlyFullLine` 以当前分栏两侧为基准，容差=字号×2.25（约2个字宽），
+  同时要求行宽覆盖栏宽减容差、右边界距栏右不超容差。上一行满足该几何条件且无结束标点，后续只在同一leaf、
+  字号/间距/缩进等其他检查通过时继续同段；下一行的假首行缩进不再单独切断。明显段距/pitch、字号变化、终止标点、
+  真正短行、列表新项仍分别按原逻辑处理。`lastLineNearlyFull` 记入布局块并传到Reflow块供后续/跨页阶段使用。
+- **孤立列表误判**：一段中一行以短横线/编号等列表标记开头时，只有“上一行满行且未结束 + 下一非空文本存在且不是
+  另一个列表标记”才视作普通段落的续行。判断发生在`PageAnalyzer`的段落builder中，因此得到的`LayoutBlock.type`
+  直接是PARAGRAPH，debug覆盖层和Reflow产物一致；没有事后删块或拼扫描token。前瞻支持同leaf及相邻reading-order leaf；
+  图片/公式/表格的`FlowItem.Obj`是屏障。连续列表项、结束标点（含冒号）之后的单条列表保留LIST；未满足正向证据的
+  孤立列表仍保守保留，不因“夹在两个段落之间”这一条条件就强行吞并。
+- 新增5个core用例：①满行未终止后接假缩进仍1段；②句号终止/无满行证据的短行仍各自成段；③只差约2字宽（475/500，
+  容差27）仍续段；④P–孤立LIST–P中短横线误判行被吸收回上段，布局块无LIST、后续独立段不被吞；⑤冒号后单条列表、
+  连续两项列表保持LIST。原列表参考条目、跨页续段、OCR等用例全部保留。
+- 自动回归：`:core:test` **58/58**、`:app:testDebugUnitTest` **4/4**、`:app:connectedDebugAndroidTest --offline`
+  **12/12**通过，设备测试总计 **123.321秒**（0 failures/errors/skips）。版本未改，仍 `versionName=0.2.0`、`versionCode=3`。
+- release重新离线构建成功，路径不变`app/build/outputs/apk/release/app-release-unsigned.apk`，165757472字节，新SHA256
+  `8C00FD0C31EDA17F83C32CE9866915BEE0DA61752FFC464DA5A57F0011ABF8B4`；aapt2确认0.2.0/code3，sample条目0、licenses 6项。
+  产物仍unsigned，正式发布须生产签名。
+
+## 2026-12-24 第八轮结果（0.2.0）：标题比例、移除页、边距、标准PDF来源、切字显示
 
 ### 自动回归
 

@@ -250,4 +250,96 @@ class DocumentAnalyzerTest {
         val text = (paragraphs[0].content as NativeBlockContent).text
         assertTrue(text.contains("后面的内容继续在这里"))
     }
+
+    @Test
+    fun `unfinished near full line keeps an indented continuation in the paragraph`() {
+        val lines = listOf(
+            nativeLine("这一行一直排到当前分栏右边缘但没有结束标点", 50f, 100f, 500f),
+            nativeLine("下一行因OCR或字体框偏差出现了首行缩进", 74f, 118f, 420f),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.NATIVE)))
+        val paragraph = layout.blocks.single()
+        assertEquals(BlockType.PARAGRAPH, paragraph.type)
+        assertEquals(2, paragraph.lines.size)
+    }
+
+    @Test
+    fun `terminal punctuation or a genuinely short line still starts a new paragraph`() {
+        val terminal = listOf(
+            nativeLine("上一段已经排到右边缘并以句号结束。", 50f, 100f, 500f),
+            nativeLine("下一段有首行缩进。", 74f, 118f, 250f),
+        )
+        val terminalBlocks = DocumentAnalyzer.analyze(
+            listOf(page(lines = terminal, kind = PageKind.NATIVE)),
+        ).blocks
+        assertEquals(2, terminalBlocks.count { it.type == BlockType.PARAGRAPH })
+
+        val short = listOf(
+            nativeLine("上一段第一行延伸到分栏右边缘但没有结束标点", 50f, 80f, 500f),
+            nativeLine("这一行明显较短且没有结束标点", 50f, 98f, 380f),
+            nativeLine("下一段有首行缩进。", 74f, 116f, 250f),
+        )
+        val shortBlocks = DocumentAnalyzer.analyze(
+            listOf(page(lines = short, kind = PageKind.NATIVE)),
+        ).blocks
+        assertEquals(2, shortBlocks.count { it.type == BlockType.PARAGRAPH })
+    }
+
+    @Test
+    fun `near full tolerance accepts about two glyphs short using geometry`() {
+        val lines = listOf(
+            nativeLine("第一行延伸到分栏右边缘用来建立栏宽参考", 50f, 80f, 500f),
+            nativeLine("第二行只比右边界少约两个字符但没有结束标点", 50f, 98f, 475f),
+            nativeLine("下一行有首行缩进但仍应接续前行", 74f, 116f, 350f),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.NATIVE)))
+        val paragraph = layout.blocks.single()
+        assertEquals(BlockType.PARAGRAPH, paragraph.type)
+        assertEquals(3, paragraph.lines.size)
+        assertTrue(paragraph.text.contains("仍应接续前行"))
+    }
+
+    @Test
+    fun `isolated list-like wrap is absorbed into unfinished preceding paragraph`() {
+        val lines = listOf(
+            nativeLine("这段正文在栏边换行但还没有结束标点", 50f, 100f, 500f),
+            nativeLine("- 下一行开头被OCR误认成短横线列表项。", 50f, 118f, 460f),
+            nativeLine("这是带首行缩进的独立段落。", 74f, 180f, 300f),
+        )
+        val layout = DocumentAnalyzer.analyze(listOf(page(lines = lines, kind = PageKind.NATIVE)))
+        assertEquals(0, layout.blocks.count { it.type == BlockType.LIST })
+
+        val doc = ReflowBuilder.build(layout)
+        assertEquals(listOf(ReflowBlockType.PARAGRAPH, ReflowBlockType.PARAGRAPH), doc.blocks.map { it.kind })
+        val text = (doc.blocks.first().content as NativeBlockContent).text
+        assertTrue(text.contains("误认成短横线列表项"))
+        assertFalse(text.contains("独立段落"))
+        val fillRatio = doc.blocks.first().lastLineFillRatio
+        assertTrue(fillRatio > 0.8f)
+    }
+
+    @Test
+    fun `real isolated list after colon and consecutive list items are preserved`() {
+        val introduced = listOf(
+            nativeLine("需要满足以下条件：", 50f, 100f, 500f),
+            nativeLine("1. 只保留一条注意事项", 50f, 118f, 260f),
+            nativeLine("之后恢复普通正文。", 50f, 180f, 260f),
+        )
+        val introducedLayout = DocumentAnalyzer.analyze(
+            listOf(page(lines = introduced, kind = PageKind.NATIVE)),
+        )
+        val introducedDoc = ReflowBuilder.build(introducedLayout)
+        assertTrue(introducedDoc.blocks.any { it.kind == ReflowBlockType.LIST })
+
+        val consecutive = listOf(
+            nativeLine("这段正文在栏边换行但没有结束标点", 50f, 100f, 500f),
+            nativeLine("- 条目一", 50f, 118f, 180f),
+            nativeLine("2. 条目二", 50f, 136f, 180f),
+            nativeLine("后续普通段落。", 50f, 200f, 260f),
+        )
+        val consecutiveDoc = ReflowBuilder.build(
+            DocumentAnalyzer.analyze(listOf(page(lines = consecutive, kind = PageKind.NATIVE))),
+        )
+        assertEquals(2, consecutiveDoc.blocks.count { it.kind == ReflowBlockType.LIST })
+    }
 }

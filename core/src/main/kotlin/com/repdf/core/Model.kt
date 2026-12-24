@@ -193,6 +193,8 @@ data class LayoutBlock(
     val groupId: Int? = null,
     val keepWithNext: Boolean = false,
     val lastLineFillRatio: Float = 1f,
+    /** Right edge reaches the current column margin within about two glyph advances. */
+    val lastLineNearlyFull: Boolean = false,
 ) : Serializable
 
 data class ExcludedLine(
@@ -285,6 +287,8 @@ data class ReflowBlock(
     val spaceBeforeEm: Float = 0f,
     val spaceAfterEm: Float = 0f,
     val lastLineFillRatio: Float = 1f,
+    /** Preserved from layout analysis so continuation policy need not re-guess the column width. */
+    val lastLineNearlyFull: Boolean = false,
 ) : Serializable
 
 data class ReflowItem(

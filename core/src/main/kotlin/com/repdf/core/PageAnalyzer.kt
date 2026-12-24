@@ -5,6 +5,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private const val LEAF_BARRIER = "\u0000"
+
 /**
  * Converts one page of source lines/objects into ordered semantic blocks.
  *
@@ -249,8 +251,12 @@ class PageAnalyzer(
             pageHeight = page.height,
         )
 
-        leaves.forEachIndexed { leafIndex, leaf ->
-            processLeaf(leaf, leafIndex, bodyFont)
+        for (leafIndex in leaves.indices) {
+            val nextLeafText = (leafIndex + 1 until leaves.size)
+                .asSequence()
+                .mapNotNull { firstNonEmptyText(leaves[it]) }
+                .firstOrNull()
+            processLeaf(leaves[leafIndex], leafIndex, bodyFont, nextLeafText)
         }
         flushParagraph()
 
@@ -480,6 +486,7 @@ class PageAnalyzer(
         leaf: List<ReadingOrder.OrderItem<FlowItem>>,
         leafIndex: Int,
         bodyFont: Float,
+        nextLeafText: String? = null,
     ) {
         val textRefs = leaf.mapNotNull { (it.item as? FlowItem.Text)?.ref }
         val regionLeft = textRefs.minOfOrNull { it.line.bbox.left } ?: 0f
@@ -508,7 +515,7 @@ class PageAnalyzer(
             run.forEach { formulaCovered.add(it.index) }
         }
 
-        for (entry in leaf) {
+        for ((entryIndex, entry) in leaf.withIndex()) {
             when (val item = entry.item) {
                 is FlowItem.Obj -> {
                     flushParagraph()
@@ -599,7 +606,18 @@ class PageAnalyzer(
                     val current = openParagraph
                     if (current == null) {
                         startParagraph(ref, leafIndex, regionLeft, regionRight, bodyFont)
-                    } else if (canContinue(current, ref, leafIndex, regionLeft, regionRight, bodyFont)) {
+                    } else if (canContinue(
+                            para = current,
+                            ref = ref,
+                            leafIndex = leafIndex,
+                            regionLeft = regionLeft,
+                            regionRight = regionRight,
+                            bodyFont = bodyFont,
+                            nextTextInLeaf = nextNonEmptyText(leaf, entryIndex).let { next ->
+                                if (next == LEAF_BARRIER) null else next ?: nextLeafText
+                            },
+                        )
+                    ) {
                         current.lines.add(ParaLine(ref, regionLeft, regionRight, leafIndex))
                     } else {
                         flushParagraph()
@@ -613,6 +631,29 @@ class PageAnalyzer(
     // ------------------------------------------------------------------
     // Paragraph handling
     // ------------------------------------------------------------------
+
+    private fun nextNonEmptyText(leaf: List<ReadingOrder.OrderItem<FlowItem>>, entryIndex: Int): String? {
+        for (i in entryIndex + 1 until leaf.size) {
+            val item = leaf[i].item
+            if (item is FlowItem.Obj) return LEAF_BARRIER
+            if (item is FlowItem.Text) {
+                val text = TextUtil.normalizeLine(item.ref.line.text)
+                if (text.isNotEmpty()) return text
+            }
+        }
+        return null
+    }
+
+    private fun firstNonEmptyText(leaf: List<ReadingOrder.OrderItem<FlowItem>>): String? {
+        for (entry in leaf) {
+            val item = entry.item
+            if (item is FlowItem.Text) {
+                val text = TextUtil.normalizeLine(item.ref.line.text)
+                if (text.isNotEmpty()) return text
+            }
+        }
+        return null
+    }
 
     private fun startParagraph(
         ref: LineRef,
@@ -635,6 +676,7 @@ class PageAnalyzer(
         regionLeft: Float,
         regionRight: Float,
         bodyFont: Float,
+        nextTextInLeaf: String? = null,
     ): Boolean {
         val prevLineEntry = para.lines.last()
         val prev = prevLineEntry.ref.line
@@ -645,11 +687,17 @@ class PageAnalyzer(
         if (!sameSize) return false
 
         val sameLeaf = leafIndex == para.lines.last().leafIndex
+        val startsAsList = TextUtil.isListParagraph(text)
+        val previousWrappedAtMargin = isNearlyFullLine(
+            prev,
+            prevLineEntry.regionLeft,
+            prevLineEntry.regionRight,
+        ) && !TextUtil.endsWithTerminal(prevText)
 
         // List items: each entry starts at a new list marker; wrapped lines
         // (hanging indent) continue the item.
         if (para.isList) {
-            if (TextUtil.isListParagraph(text)) return false
+            if (startsAsList) return false
             if (sameLeaf) {
                 if (page.kind == PageKind.SCANNED) {
                     val pitch = line.bbox.top - prev.bbox.top
@@ -667,7 +715,17 @@ class PageAnalyzer(
             return true
         }
 
-        if (TextUtil.isListParagraph(text)) return false
+        // A single lexical list marker sandwiched between ordinary paragraph
+        // lines can be a misclassified wrapped continuation (notably a leading
+        // math minus). Absorb it only when the preceding line actually reached
+        // the column margin unfinished and the next text line is not another
+        // list marker. Consecutive list items and real lists after an ending
+        // colon therefore stay LIST; a genuine visual gap is still checked below.
+        val isolatedWrappedContinuation = startsAsList &&
+            nextTextInLeaf != null &&
+            !TextUtil.isListParagraph(nextTextInLeaf) &&
+            previousWrappedAtMargin
+        if (startsAsList && !isolatedWrappedContinuation) return false
 
         if (!sameLeaf) {
             return canContinueAcrossLeaf(prev, prevLineEntry, line, regionLeft, regionRight, bodyFont)
@@ -692,9 +750,14 @@ class PageAnalyzer(
         val prevIndent = prev.bbox.left - prevLineEntry.regionLeft
         val prevRegionWidth = max(1f, prevLineEntry.regionRight - prevLineEntry.regionLeft)
         val prevIsShort = prev.bbox.width < 0.74f * prevRegionWidth
-
         // First-line indent of a new paragraph after a normal full-width line.
-        if (currentIndent > 0.65f * line.fontSize && prevIndent <= 0.45f * prev.fontSize) return false
+        // An unfinished line that reaches the column edge is stronger evidence:
+        // a wrapped continuation must not be split just because OCR/font
+        // extraction made its first glyph look slightly indented.
+        if (currentIndent > 0.65f * line.fontSize &&
+            prevIndent <= 0.45f * prev.fontSize &&
+            !previousWrappedAtMargin
+        ) return false
 
         // A short previous line ends the paragraph.
         if (prevIsShort) {
@@ -786,7 +849,26 @@ class PageAnalyzer(
             spaceBeforeEm = para.spaceBeforeEm,
             alignment = TextAlignment.START,
             lastLineFillRatio = (last.ref.line.bbox.width / lastRegionWidth).coerceIn(0f, 1f),
+            lastLineNearlyFull = isNearlyFullLine(
+                last.ref.line,
+                last.regionLeft,
+                last.regionRight,
+            ),
         )
+    }
+
+    /**
+     * A wrapped line reaches the current column's right edge (within roughly
+     * two CJK glyph advances). This is intentionally a geometric test: counting
+     * string characters is unreliable for mixed CJK/Latin and OCR boxes.
+     */
+    private fun isNearlyFullLine(line: SourceLine, regionLeft: Float, regionRight: Float): Boolean {
+        val regionWidth = regionRight - regionLeft
+        if (regionWidth <= 0f) return false
+        val tolerance = max(1f, line.fontSize) * 2.25f
+        val reachesRight = regionRight - line.bbox.right <= tolerance
+        val fillsWidth = line.bbox.width >= regionWidth - tolerance
+        return reachesRight && fillsWidth
     }
 
     // ------------------------------------------------------------------
@@ -838,6 +920,7 @@ class PageAnalyzer(
         sourceObject: SourceObject? = null,
         captionNumber: String? = null,
         lastLineFillRatio: Float = 1f,
+        lastLineNearlyFull: Boolean = false,
     ) {
         val block = LayoutBlock(
             id = "p${page.pageIndex}-b${blocks.size}",
@@ -858,6 +941,7 @@ class PageAnalyzer(
             sourceObject = sourceObject,
             captionNumber = captionNumber,
             lastLineFillRatio = lastLineFillRatio,
+            lastLineNearlyFull = lastLineNearlyFull,
         )
         blocks.add(block)
         lastBlockBottom = bbox.bottom

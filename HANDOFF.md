@@ -138,7 +138,28 @@
 > - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
 >   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
 
-> **2026-12-24 第八轮（当前最终实现，版本升为0.2.0）：五项阅读/预处理设置**
+> **2026-12-24 第九轮（当前最终实现，仍为0.2.0 / versionCode 3，不升版本）：段落接续与孤立列表纠错**
+> - `LayoutBlock/ReflowBlock` 增 `lastLineNearlyFull`（默认false）。`PageAnalyzer.isNearlyFullLine` 用几何而非字符数：
+>   `tolerance = max(1,line.fontSize)*2.25`（约2字宽），要求行右边界距当前regionRight≤容差且行宽≥regionWidth−容差；
+>   独立列宽/左右边界均参与判断，标记保留到跨页merge。PageAnalyzer段落末行记录此值，ReflowBuilder透传并在merge取current值。
+> - 同叶段落续行：若上一行`lastLineNearlyFull && !TextUtil.endsWithTerminal`，允许跳过“下一行currentIndent>0.65em且
+>   prevIndent≤0.45em即新段”的弱缩进切分，避免满行未结束后下一行OCR假缩进切段；字号差、明显段距/pitch、真正短行
+>   （<74%宽且无满行证据）、终止标点（含现有冒号/分号等）仍按原优先级分段。不是无条件把下一行并入。
+> - 孤立列表误判：`PageAnalyzer.processLeaf`遍历带下标，前瞻同一leaf后续非空文本；若无更多文本则看后续reading-order leaf
+>   首个非空文本（`firstNonEmptyText`）。`nextNonEmptyText`遇`FlowItem.Obj`返回内部barrier，禁止跨图表/公式吞并。
+>   仅当当前段落非列表、本行`isListParagraph`、`nextText != null && !isListParagraph(nextText)`、上一行近乎满行且未终止，
+>   才作为`isolatedWrappedContinuation`进入普通段落续行检查，不再在此行强制开LIST；通过后续字号/间距/缩进检查后直接进入
+>   原paragraph builder，因此`LayoutBlock.type=PARAGRAPH`（debug/布局/重排一致），无需Reflow事后改kind或拼接tokens。
+>   连续两项列表（下一行仍是marker）不吸收；冒号/句末引出的真实单条列表因上一行terminal不吸收；明显视觉间距仍会先
+>   判为边界；下一普通段不会因这一修正被自动吞并；未满足正向证据的孤立项仍保留LIST，避免把所有一项目列表降级。
+> - 新增5个core JVM用例覆盖：满行未终止+假缩进续段；终止标点/真短行仍分段；约2字宽几何容差；P–孤立LIST–P误判吸收
+>   （布局块与Reflow块均无LIST，文本并入上段且不含后段）；冒号后的真实单项及连续两项LIST保留。旧参考条目/跨页等测试不改。
+>   全量：core **58/58**、app JVM **4/4**、API35设备 **12/12**（123.321秒）通过。
+> - 版本明确保持 **0.2.0 / versionCode 3**。重新离线构建release仍为`app-release-unsigned.apk`，165757472字节，新SHA256
+>   `8C00FD0C31EDA17F83C32CE9866915BEE0DA61752FFC464DA5A57F0011ABF8B4`；aapt2确认0.2.0/code3，samples条目0、licenses6项。
+>   仍是unsigned，正式发布需生产签名（沿用上一轮说明，不重新用debug key签名演示）。
+
+> **2026-12-24 第八轮（历史，0.2.0）：五项阅读/预处理设置**
 > - ① `ReaderSettings.headingScale` 滑块改为 **1.00–2.00×**（`valueRange=1f..2f, steps=19`，0.05步进），
 >   `ReaderScreen.styled` 同步 `coerceIn(1f,2f)`；副标题比例公式在1.0时收敛为1.0，L4基底不再保留1.04。
 > - ② `PageRangeRule.action: PageRangeAction=PROCESS/REMOVE`（默认PROCESS）；首条命中规则仍优先。REMOVE plan

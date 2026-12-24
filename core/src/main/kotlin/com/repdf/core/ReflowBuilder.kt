@@ -85,6 +85,7 @@ object ReflowBuilder {
             spaceBeforeEm = block.spaceBeforeEm,
             spaceAfterEm = block.spaceAfterEm,
             lastLineFillRatio = block.lastLineFillRatio,
+            lastLineNearlyFull = block.lastLineNearlyFull,
         )
     }
 
@@ -271,6 +272,7 @@ object ReflowBuilder {
         return previous.copy(
             content = content,
             lastLineFillRatio = current.lastLineFillRatio,
+            lastLineNearlyFull = current.lastLineNearlyFull,
             groupId = previous.groupId ?: current.groupId,
         )
     }
