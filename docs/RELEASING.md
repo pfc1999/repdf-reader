@@ -95,7 +95,7 @@ git push origin v0.2.0
 
 推送标签后 `.github/workflows/release.yml` 会：
 
-1. 在 `windows-latest` 检出该标签源码并安装 JDK 17、Android Platform 35/Build-Tools 35.0.0；
+1. 在 `ubuntu-latest` 检出该标签源码并安装 JDK 17、Android Platform 35/Build-Tools 35.0.0；
 2. 将 `RELEASE_KEYSTORE_BASE64` 解码到 runner 临时目录，运行 `tools/sign-release.ps1 -Build`；
 3. 离线/网络依赖按仓库现有镜像设置解析，构建并签名 `dist\repdf-0.2.0-release.apk`；
 4. 验证签名并生成 `SHA256SUMS.txt`；

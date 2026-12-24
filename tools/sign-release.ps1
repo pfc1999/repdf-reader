@@ -32,10 +32,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$isWindowsHost = $env:OS -eq 'Windows_NT'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$gradlew = Join-Path $repoRoot 'gradlew.bat'
+$gradleName = if ($isWindowsHost) { 'gradlew.bat' } else { 'gradlew' }
+$gradlew = Join-Path $repoRoot $gradleName
 if (-not (Test-Path -LiteralPath $gradlew -PathType Leaf)) {
-    throw "Cannot find gradlew.bat under $repoRoot"
+    throw "Cannot find $gradleName under $repoRoot"
 }
 
 if (-not (Test-Path -LiteralPath $KeystorePath -PathType Leaf)) {
@@ -46,8 +48,9 @@ if (-not (Test-Path -LiteralPath $KeystorePath -PathType Leaf)) {
 # JAVA_HOME, then the JDK used by this project on this workstation.
 $javaCandidates = @($env:JAVA_HOME, 'D:\APP\Android\jdk-17') | Where-Object { $_ }
 $javaHome = $null
+$javaExe = if ($isWindowsHost) { 'java.exe' } else { 'java' }
 foreach ($candidate in $javaCandidates) {
-    if (Test-Path -LiteralPath (Join-Path $candidate 'bin\java.exe') -PathType Leaf) {
+    if (Test-Path -LiteralPath (Join-Path (Join-Path $candidate 'bin') $javaExe) -PathType Leaf) {
         $javaHome = $candidate
         break
     }
@@ -56,7 +59,7 @@ if (-not $javaHome) {
     throw 'Set JAVA_HOME to a JDK 17 installation (java.exe not found).'
 }
 $env:JAVA_HOME = $javaHome
-$env:PATH = (Join-Path $javaHome 'bin') + ';' + $env:PATH
+$env:PATH = (Join-Path $javaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
 
 if (-not $BuildToolsDir) {
     $sdkRoot = $env:ANDROID_SDK_ROOT
@@ -66,9 +69,11 @@ if (-not $BuildToolsDir) {
         throw "Android SDK not found at $sdkRoot. Set ANDROID_SDK_ROOT or pass -BuildToolsDir."
     }
     $buildToolsParent = Join-Path $sdkRoot 'build-tools'
+    $zipName = if ($isWindowsHost) { 'zipalign.exe' } else { 'zipalign' }
+    $signerName = if ($isWindowsHost) { 'apksigner.bat' } else { 'apksigner' }
     $candidateDirs = Get-ChildItem -LiteralPath $buildToolsParent -Directory | Where-Object {
-        (Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat') -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName 'zipalign.exe') -PathType Leaf)
+        (Test-Path -LiteralPath (Join-Path $_.FullName $signerName) -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName $zipName) -PathType Leaf)
     } | Sort-Object { [version]$_.Name } -Descending
     $buildTools = $candidateDirs | Select-Object -First 1
     if (-not $buildTools) {
@@ -77,9 +82,12 @@ if (-not $BuildToolsDir) {
     $BuildToolsDir = $buildTools.FullName
 }
 
-$zipalign = Join-Path $BuildToolsDir 'zipalign.exe'
-$apksigner = Join-Path $BuildToolsDir 'apksigner.bat'
-$aapt2 = Join-Path $BuildToolsDir 'aapt2.exe'
+$zipName = if ($isWindowsHost) { 'zipalign.exe' } else { 'zipalign' }
+$signerName = if ($isWindowsHost) { 'apksigner.bat' } else { 'apksigner' }
+$aaptName = if ($isWindowsHost) { 'aapt2.exe' } else { 'aapt2' }
+$zipalign = Join-Path $BuildToolsDir $zipName
+$apksigner = Join-Path $BuildToolsDir $signerName
+$aapt2 = Join-Path $BuildToolsDir $aaptName
 foreach ($tool in @($zipalign, $apksigner, $aapt2)) {
     if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
         throw "Missing Android build-tool: $tool"
@@ -95,10 +103,10 @@ if ($Build) {
 }
 
 if (-not $InputApk) {
-    $InputApk = Join-Path $repoRoot 'app\build\outputs\apk\release\app-release-unsigned.apk'
+    $InputApk = Join-Path $repoRoot 'app/build/outputs/apk/release/app-release-unsigned.apk'
 }
 if (-not (Test-Path -LiteralPath $InputApk -PathType Leaf)) {
-    throw "Unsigned release APK not found: $InputApk. Run .\gradlew.bat :app:assembleRelease or pass -Build."
+    throw "Unsigned release APK not found: $InputApk. Run gradlew :app:assembleRelease or pass -Build."
 }
 $InputApk = (Resolve-Path -LiteralPath $InputApk).Path
 
@@ -112,7 +120,7 @@ if (-not $OutputApk) {
         throw 'Could not read versionName from the input APK.'
     }
     $versionName = $Matches[1]
-    $OutputApk = Join-Path $repoRoot ("dist\repdf-$versionName-release.apk")
+    $OutputApk = Join-Path $repoRoot "dist/repdf-$versionName-release.apk"
 }
 $outputDir = Split-Path -Parent ([IO.Path]::GetFullPath($OutputApk))
 if ($outputDir -and -not (Test-Path -LiteralPath $outputDir -PathType Container)) {
@@ -157,7 +165,7 @@ if ([string]::IsNullOrEmpty($storePassword)) {
     throw 'Keystore password is empty.'
 }
 
-$tempDir = Join-Path $repoRoot 'build\sign-release'
+$tempDir = Join-Path $repoRoot 'build/sign-release'
 New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 $aligned = Join-Path $tempDir 'aligned.apk'
 $signedTemp = Join-Path $tempDir 'signed.apk'

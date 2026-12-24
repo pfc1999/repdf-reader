@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   signed-release:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
     steps:
@@ -32,16 +32,10 @@ jobs:
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
       - name: Install Android platform and build tools
-        shell: pwsh
+        shell: bash
         run: |
-          $sdkmanager = Get-Command sdkmanager -ErrorAction SilentlyContinue
-          if (-not $sdkmanager) {
-            throw 'sdkmanager is not on PATH after setup-android v4.'
-          }
-          & $sdkmanager.Source --install "platforms;android-35" "build-tools;35.0.0"
-          if ($LASTEXITCODE -ne 0) {
-            throw "sdkmanager failed with exit code $LASTEXITCODE."
-          }
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build, sign and verify release APK
         id: sign
@@ -75,7 +69,7 @@ jobs:
             } else {
               $env:RELEASE_KEY_ALIAS
             }
-            & .\tools\sign-release.ps1 -Build -KeystorePath $keyPath -KeyAlias $alias
+            & ./tools/sign-release.ps1 -Build -KeystorePath $keyPath -KeyAlias $alias
             if ($LASTEXITCODE -ne 0) { throw "Signing script failed with exit code $LASTEXITCODE." }
           } finally {
             Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
@@ -111,7 +105,7 @@ jobs:
             throw "Release workflow requires a v* tag, got '$tag'."
           }
           $title = "Repdf $($tag.TrimStart('v'))"
-          $notes = Join-Path 'docs\release-notes' "$tag.md"
+          $notes = Join-Path (Join-Path 'docs' 'release-notes') "$tag.md"
           gh release view $tag --json id *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists; updating assets."
