@@ -167,6 +167,8 @@ tools/validation/                     页面渲染 + Windows OCR + TSV 生成脚
   若分发闭源应用，需要向 Artifex 购买商业许可，或履行 AGPL 的开源义务。
 - ML Kit 受 Google 的 ML Kit 条款约束（模型随 APK 打包，离线运行）。
 - PP-DocLayout-S 为 Apache-2.0；ONNX Runtime 为 MIT。模型文件随 APK 打包。
+- 运行时 115 个解析坐标、逐项许可证、native/模型检查、构建测试依赖和合规风险见
+  [docs/THIRD_PARTY_LIBRARIES.md](docs/THIRD_PARTY_LIBRARIES.md)。
 - 所有 PDF 处理都在设备本地完成；原始文件先复制到应用私有 `cacheDir`，处理结果缓存到应用私有 `filesDir`，不上传。
 
 ## 示例与测试
