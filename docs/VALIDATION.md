@@ -23,7 +23,23 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-24 第九轮，版本保持0.2.0）：段落接续与孤立列表纠错
+## 最新结果（2026-12-24 第十轮，0.2.1）：应用内GitHub仓库链接与发布归档
+
+- 首页底部新增“项目源代码 · GitHub · pfc1999/repdf-reader”按钮，通过Compose `LocalUriHandler`调用系统
+  外部浏览器打开仓库URL；不需要新增网络权限。模拟器截图`build/feature-github-link.png`显示按钮位于首页页脚、
+  与背景/文字对比清晰。实际点击后前台Activity为`org.chromium.webview_shell/.WebViewBrowserActivity`，地址栏文本
+  精确为`https://github.com/pfc1999/repdf-reader`；按返回后回到`com.repdf.app/.MainActivity`。
+- README顶部加入仓库链接；`docs/RELEASING.md`归档为完整的GitHub发布手册（触发器/版本/Secrets/权限/
+  签名/验收/故障处理）。手册更新和README链接只提交本地，不推送、不触发Actions。
+- 版本升**0.2.1 / versionCode 4**，同步当前版本文本、应用内随包组件清单标题和发布说明
+  `docs/release-notes/v0.2.1.md`。第三方依赖/许可证集合未变（115坐标、6个随包license资源）。
+- 发布前回归：core JVM **58/58**、app JVM **4/4**、API35设备 **12/12**，设备测试时间**122.44秒**，
+  0 failures/0 errors/0 skipped。第一次设备任务遇到模拟器进程已退出（No connected devices），重启
+  `repdf_api35`后完整重跑通过；不记录为代码失败。
+- 发布动作：提交/推送`main`后等CI成功以缓存Gradle依赖，再推`v0.2.1`标签；Release工作流在ubuntu-latest
+  构建、生产密钥签名、apksigner验签并创建GitHub Release。成功结果以GitHub Actions/Releases页面及最终提交为准。
+
+## 2026-12-24 第九轮结果（0.2.0）：段落接续与孤立列表纠错
 
 - **满行/近满行未终止续段**：`PageAnalyzer.isNearlyFullLine` 以当前分栏两侧为基准，容差=字号×2.25（约2个字宽），
   同时要求行宽覆盖栏宽减容差、右边界距栏右不超容差。上一行满足该几何条件且无结束标点，后续只在同一leaf、

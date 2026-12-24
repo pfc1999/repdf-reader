@@ -2,7 +2,7 @@
 
 最后更新：2026-12-24（Asia/Shanghai）
 源码目录：克隆得到的仓库根目录（以下用 `<repo>` 表示）
-当前版本：`0.2.0`（`versionCode = 3`）
+当前版本：`0.2.1`（`versionCode = 4`）
 
 > 环境记录（2026-12-22，以下为原开发机配置；公开环境请用环境变量或本机 SDK/JDK 路径）：
 > Android Studio Rabbit 2 2026.2.2 Patch 3；开发工具已整理到稳定路径：Android SDK
@@ -138,7 +138,26 @@
 > - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
 >   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
 
-> **2026-12-24 第九轮（当前最终实现，仍为0.2.0 / versionCode 3，不升版本）：段落接续与孤立列表纠错**
+> **2026-12-24 第十轮（当前最终实现，0.2.1 / versionCode 4）：应用内仓库入口与发布流程归档**
+> - 首页底部新增可点击的“项目源代码 · GitHub · pfc1999/repdf-reader”，通过`LocalUriHandler`打开
+>   `https://github.com/pfc1999/repdf-reader`；应用本身仍无INTERNET权限。模拟器实测可见、点击后
+>   `org.chromium.webview_shell/.WebViewBrowserActivity`收到该URL并打开，返回应用后首页保持正常。
+> - README顶部与发布手册加仓库链接。`docs/RELEASING.md`重写归档：普通main提交只跑CI，只有`v*`标签触发
+>   Release；记录版本/标签一致要求、Secrets、Actions最小权限、SHA固定、Linux runner、签名验签、故障处理、
+>   0.2.0成功发布记录。手册只本地提交，不上传、不触发发布。
+> - 远端修复：setup-android v3因`sdkmanager tools`已废弃而失败，升级固定v4；Windows runner的Bash
+>   `sdkmanager`不可用且Gradle解析AGP插件失败，Release改与CI一致的ubuntu-latest；sign-release.ps1跨平台
+>   （Windows用gradlew.bat/apksigner.bat/zipalign.exe/aapt2.exe；Linux用无扩展名命令），本地Windows抛错
+>   测试密钥复测签名通过。首次0.2.0 GitHub Release最终成功（tag v0.2.0=>920aaa5，CI#4、Release#4）。
+> - 版本升**0.2.1 / versionCode 4**：app/build.gradle、README当前版本、HANDOFF、第三方清单当前版本、
+>   runtime-components清单标题同步；新增`docs/release-notes/v0.2.1.md`。0.2.1功能变更仅首页GitHub链接与文档，
+>   核心算法/依赖/许可未变。
+> - 全量回归：core **58/58**、app JVM **4/4**、API35设备 **12/12**，设备报告时间**122.44秒**，0失败。
+>   首次connected任务因模拟器进程已退出报No connected devices，重新启动repdf_api35后全量通过（非测试失败）。
+> - 发布按`docs/RELEASING.md`：提交并推main→等CI成功（预热Gradle cache）→push annotated tag v0.2.1→
+>   Release工作流签名/验证/发布。不要移动已发布v0.2.0。
+
+> **2026-12-24 第九轮（历史，0.2.0 / versionCode 3）：段落接续与孤立列表纠错**
 > - `LayoutBlock/ReflowBlock` 增 `lastLineNearlyFull`（默认false）。`PageAnalyzer.isNearlyFullLine` 用几何而非字符数：
 >   `tolerance = max(1,line.fontSize)*2.25`（约2字宽），要求行右边界距当前regionRight≤容差且行宽≥regionWidth−容差；
 >   独立列宽/左右边界均参与判断，标记保留到跨页merge。PageAnalyzer段落末行记录此值，ReflowBuilder透传并在merge取current值。
@@ -535,6 +554,6 @@ adb devices                      # 确认设备已授权
 ## 10. 给下一个代理的最短开场
 
 “先读 `README.md`、`HANDOFF.md` 和 `docs/VALIDATION.md`。源码在仓库根目录 `<repo>`；用 JDK 17 + Android SDK 35 构建，
-AVD 为 `repdf_api35`（API 35 x86_64）。当前版本 0.2.0；JVM 回归 core 58/58、app 4/4，设备端 12/12。
+AVD 为 `repdf_api35`（API 35 x86_64）。当前版本 0.2.1；JVM 回归 core 58/58、app 4/4，设备端 12/12。
 README、VALIDATION 与最近几轮 HANDOFF 覆盖了段落接续/列表、页面移除、标准PDF来源、切字显示、第三方声明和
 release 自动签名/发布流程；下一步是配置 GitHub 远端与发布 Secrets，再推分支/标签并验收签名产物。”

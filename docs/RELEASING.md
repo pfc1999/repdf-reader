@@ -1,9 +1,10 @@
 # Repdf GitHub 发布手册（归档版）
 
 > 归档日期：**2026-12-24**
-> 当前正式版本：**0.2.0**（`versionName = 0.2.0`，`versionCode = 3`）
-> 发布标签：**`v0.2.0`**（annotated tag，最终提交 `920aaa5`）
-> 已发布页面：<https://github.com/pfc1999/repdf-reader/releases/tag/v0.2.0>
+> 当前正式版本：**0.2.1**（`versionName = 0.2.1`，`versionCode = 4`）
+> 发布标签：**`v0.2.1`**（annotated tag）
+> 当前发布页面：<https://github.com/pfc1999/repdf-reader/releases/tag/v0.2.1>
+> 上一次发布：`v0.2.0`（提交 `920aaa5`）<https://github.com/pfc1999/repdf-reader/releases/tag/v0.2.0>
 >
 > 本手册记录已经跑通的发布流程、仓库设置和首次发布的故障处理。更新手册只是普通文档提交，
 > **不会触发 Release**；不要为文档修改创建或移动版本标签。手册中的命令是以后发布时的操作步骤，
