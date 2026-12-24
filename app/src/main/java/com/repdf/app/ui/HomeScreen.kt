@@ -27,9 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.repdf.app.R
 
 @Composable
 fun HomeScreen(
@@ -37,6 +39,7 @@ fun HomeScreen(
     error: String?,
     cachedCount: Int,
     onOpenCacheList: () -> Unit,
+    onOpenNotices: () -> Unit,
     onOpenUri: (Uri) -> Unit,
     onOpenSample: (String) -> Unit,
 ) {
@@ -46,6 +49,7 @@ fun HomeScreen(
     val background = Color(0xFFF7F2E7)
     val ink = Color(0xFF2B2721)
     val muted = Color(0xFF6B5A45)
+    val showSamples = LocalContext.current.resources.getBoolean(R.bool.show_builtin_samples)
 
     Column(
         modifier = Modifier
@@ -94,23 +98,38 @@ fun HomeScreen(
         ) {
             Text("缓存列表（$cachedCount）", fontSize = 15.sp)
         }
-        Spacer(Modifier.height(30.dp))
-        Text("示例文档", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink)
-        Spacer(Modifier.height(10.dp))
-        SampleCard(
-            title = "低质扫描件",
-            description = "手机拍摄的书页：纸张底色、背面透印、轻微歪斜。演示端上 OCR + 字符切图重排。",
-            busy = busy,
-            onClick = { onOpenSample("scan") },
-        )
-        Spacer(Modifier.height(10.dp))
-        SampleCard(
-            title = "带表格公式",
-            description = "含标题、公式、矢量图和表格的论文：图文绑定、公式表格整体保留、混合渲染。",
-            busy = busy,
-            onClick = { onOpenSample("tables") },
-        )
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onOpenNotices,
+            enabled = !busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text("开源与第三方声明", fontSize = 15.sp)
+        }
+        if (showSamples) {
+            Spacer(Modifier.height(30.dp))
+            Text("示例文档", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink)
+            Spacer(Modifier.height(10.dp))
+            SampleCard(
+                title = "低质扫描件",
+                description = "手机拍摄的书页：纸张底色、背面透印、轻微歪斜。演示端上 OCR + 字符切图重排。",
+                busy = busy,
+                onClick = { onOpenSample("scan") },
+            )
+            Spacer(Modifier.height(10.dp))
+            SampleCard(
+                title = "带表格公式",
+                description = "含标题、公式、矢量图和表格的论文：图文绑定、公式表格整体保留、混合渲染。",
+                busy = busy,
+                onClick = { onOpenSample("tables") },
+            )
+            Spacer(Modifier.height(26.dp))
+        } else {
+            Spacer(Modifier.height(24.dp))
+        }
         Text(
             "端上处理 · 无需联网 · MuPDF + 设备端 OCR",
             fontSize = 12.sp,

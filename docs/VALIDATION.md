@@ -23,7 +23,41 @@
   MuPDF JNI 取像素、ML Kit OCR、ONNX Runtime Android 现已在模拟器上通过 `PipelineSmokeTest`；物理真机及
   人工视觉/交互验收仍未完成。
 
-## 最新结果（2026-12-23 第五轮）：页码范围直接输入、扫描上下标/下划线完整保留
+## 最新结果（2026-12-24）：APK内声明页、release移除测试PDF
+
+### 1. 应用内声明页面
+
+- 首页新增“开源与第三方声明”。`LegalNoticesScreen` 可按设备实际安装包显示 `Repdf 0.1.1`，卡片披露 MuPDF（AGPL-3.0/商业）、
+  Google ML Kit OCR（Terms of Service）、ONNX Runtime Android（MIT）、PP-DocLayout-S（Apache-2.0）、AndroidX/Compose/Kotlin/协程
+  （Apache-2.0）、Play Services/ODML（Android SDK License）；外部链接只供用户浏览器打开，离线页本身不依赖网络。
+- `app/src/main/assets/licenses/` 随debug/release一起打包：官方Apache-2.0全文11358字节、GNU官方AGPL-3.0全文34523字节、
+  ONNX Runtime v1.20.0 MIT原文1073字节、运行时清单8170字节（115坐标，含版本/直接传递/许可证）、ML Kit官方第三方声明
+  txt2382265字节 + json索引10706字节。ML Kit txt/json直接从随包`text-recognition-chinese:16.0.1` AAR提取；
+  索引198项，UI按UTF-8字节start/length切片查看每项原文，不在主线程读2.4MB，不需要网络。
+- 模拟器手工验证（debug APK）：主页“开源与第三方声明”进入声明主页面（截图`build/feature-third-party-notices-main.png`）；
+  ML Kit索引实际显示198项（`build/feature-third-party-mlkit-index.png`）；点击Abseil显示Apache2原文（`build/feature-third-party-mlkit-notice.png`）；
+  返回后点击MuPDF全文成功显示GNU AGPL3（`build/feature-third-party-agpl.png`）；滚到底查看组件清单显示115坐标
+  （`build/feature-third-party-components.png`）。期间无FATAL。
+- 该页只是工程披露，并非法律意见；`docs/THIRD_PARTY_LIBRARIES.md`已更新审计状态，页面与资产合并了此前“APK无独立通知交付”的缺口。
+
+### 2. release移除两个内置测试PDF
+
+- 用`git mv`把 `low_quality_scan.pdf`（907900字节）、`tables_formulas.pdf`（7076981字节）从`app/src/main/assets/samples/`
+  移到`app/src/debug/assets/samples/`，只进入debug。新增`values/bools.xml`默认true与`src/release/res/values/bools.xml`false；
+  HomeScreen按`R.bool.show_builtin_samples`决定是否渲染“示例文档”两张卡，release只保留打开PDF、缓存列表和声明入口。
+- 实际构建`:app:assembleRelease --offline`成功（`lint.checkReleaseBuilds=false`，因为本机离线缓存缺lint-gradle31.7.3；
+  发布CI仍应联网跑lint）。aapt2确认release `versionCode=2/versionName=0.1.1`、`bool/show_builtin_samples=()false`；
+  debug对应`()true`。用tar检查：
+  - debug APK 176413131字节：含`assets/licenses/**`与`assets/samples/{low_quality_scan.pdf,tables_formulas.pdf}`；
+  - release APK `app/build/outputs/apk/release/app-release-unsigned.apk` 165741084字节：含`assets/licenses/**`，不含`assets/samples/**`；
+    SHA256 `1B8888396916BD76A5A9DAD2F521740FE29D0C2936BE0434DBC55A68DE1D91CE`。
+- 为验证release UI，使用Android debug keystore在`build/`临时签名同一release产物并安装（仅测试，`build/`忽略，不是正式发布签名）；
+  首页只显示“打开PDF/缓存列表/开源与第三方声明”与说明页脚，不显示“示例文档/低质扫描件/带表格公式”（截图`build/feature-release-home-no-samples.png`）。
+  **正式发布需由发布方用生产密钥签名**，当前仓库未配置生产release signing。
+- 自动回归（debug，保留测试样例）：`:core:test` **50/50**、`:app:testDebugUnitTest` **2/2**、
+  `:app:connectedDebugAndroidTest --offline` **9/9**通过（119.764秒，tests=9 failures=0 errors=0 skipped=0）。
+
+## 2026-12-23 第五轮结果：页码范围直接输入、扫描上下标/下划线完整保留
 
 环境：`repdf_api35` 可见模拟器，Android 15/API35；真机未连接。
 

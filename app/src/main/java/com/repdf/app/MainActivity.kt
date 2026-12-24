@@ -16,6 +16,7 @@ import com.repdf.app.cache.CachedDocumentSummary
 import com.repdf.app.cache.DocumentCache
 import com.repdf.app.ui.CacheListScreen
 import com.repdf.app.ui.HomeScreen
+import com.repdf.app.ui.LegalNoticesScreen
 import com.repdf.app.ui.ReaderRoute
 import com.repdf.app.ui.RepdfTheme
 import com.repdf.core.PagePreprocessSettings
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
 sealed interface AppScreen {
     data object Home : AppScreen
     data object CacheList : AppScreen
+    data object Notices : AppScreen
     data class Reader(
         val path: String,
         val title: String,
@@ -86,6 +88,7 @@ fun RepdfApp() {
             error = homeError,
             cachedCount = cachedEntries.size,
             onOpenCacheList = { screen = AppScreen.CacheList },
+            onOpenNotices = { screen = AppScreen.Notices },
             onOpenUri = { uri ->
                 if (!busy) {
                     scope.launch {
@@ -172,6 +175,10 @@ fun RepdfApp() {
                     }
                 }
             },
+        )
+
+        AppScreen.Notices -> LegalNoticesScreen(
+            onBack = { screen = AppScreen.Home },
         )
 
         is AppScreen.Reader -> ReaderRoute(

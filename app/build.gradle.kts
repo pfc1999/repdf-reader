@@ -37,6 +37,13 @@ android {
         compose = true
     }
 
+    // The release build is offline-packaged on this workstation; the separate
+    // lint-gradle artifact is not in the offline cache. Run lint in CI with
+    // network access before publishing a store build.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

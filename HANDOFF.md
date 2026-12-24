@@ -138,6 +138,32 @@
 > - 模拟器真实OCR兼容：新扫描+预处理管线5项定向快速回归通过（`pixel-split lines`/fallback计数保持）。完整回归结果见
 >   `docs/VALIDATION.md` 第五轮；最终提交见`git log`最新。仍未做GPU、多OCR并发、原生矢量文字垂直基线/真实下划线专项。
 
+> **2026-12-24 第七轮（当前最终实现，仍为0.1.1）：APK内第三方声明页；release移除两个内置测试PDF**
+> - 新增 `app/src/main/java/com/repdf/app/ui/LegalNoticesScreen.kt`，Home新增入口“开源与第三方声明”，
+>   `AppScreen.Notices`挂载。主页面本地显示实际安装versionName、MuPDF/MLKit/ONNX/PP-DocLayout-S/AndroidX/Kotlin/Google运行库
+>   的版本、用途、许可；可打开本地许可证全文、外部许可/模型链接、完整运行时组件清单。
+> - `app/src/main/assets/licenses/`（debug/release均打包）：`apache-2.0.txt`（官方11358字节）、`agpl-3.0.txt`（GNU官方34523字节）、
+>   `onnxruntime-MIT.txt`（ORT v1.20.0上游MIT原文）、`runtime-components.txt`（由THIRD_PARTY_LIBRARIES附录A生成115坐标清单）、
+>   `mlkit-third-party.txt`（2382265字节）+`mlkit-third-party-index.json`（从text-recognition-chinese:16.0.1 AAR原样提取）；
+>   UI用JSON的198项name/start/length对txt UTF-8字节切片，在ML Kit子页逐项离线查看原文。主页面不要求联网，外部链接可失败静默。
+> - 手工debug APK验证：主页→声明页见Repdf0.1.1与各卡片；ML Kit索引显示198项，点击Abseil显示Apache原文；返回后打开AGPL全文；
+>   滚到底点击完整清单显示115项。无FATAL。截图 `build/feature-third-party-notices-main.png`、
+>   `build/feature-third-party-mlkit-index.png`、`build/feature-third-party-mlkit-notice.png`、`build/feature-third-party-agpl.png`、
+>   `build/feature-third-party-components.png`。
+> - **Release排除测试样例**：`git mv`两个PDF从 `app/src/main/assets/samples/` → `app/src/debug/assets/samples/`，debug仍两份齐全；
+>   `app/src/main/res/values/bools.xml`默认true，`app/src/release/res/values/bools.xml`false；HomeScreen按
+>   `R.bool.show_builtin_samples`隐藏整个“示例文档”区与两张卡。debug仍显示。`app/build.gradle.kts`新增
+>   `lint { checkReleaseBuilds=false }`（离线缺lint-gradle31.7.3；正式发布CI应联网补lint）。
+> - 实际`:app:assembleRelease --offline`成功：`app/build/outputs/apk/release/app-release-unsigned.apk`，165741084字节，
+>   SHA256 `1B8888396916BD76A5A9DAD2F521740FE29D0C2936BE0434DBC55A68DE1D91CE`；aapt2确认versionName0.1.1/versionCode2，
+>   resource `bool/show_builtin_samples=()false`。tar检查release `assets/licenses/**`齐全且无`assets/samples/**`；
+>   debug APK176413131字节仍含samples与licenses，资源bool true。为UI验证把release副本用Android debug keystore仅在build/下
+>   临时签名安装，Home只见打开/缓存列表/声明入口，无示例文档/测试PDF（`build/feature-release-home-no-samples.png`）；
+>   该debug签名副本不是生产签名交付物，正式发布必须用生产密钥签名。release目前未配置生产签名。
+> - 自动回归（debug资源含测试PDF）：`:core:test`50/50、`:app:testDebugUnitTest`2/2、`:app:connectedDebugAndroidTest --offline`
+>   9/9通过，119.764秒；所有旧真实OCR/缓存/排版测试继续读取debug samples通过。文档：`docs/THIRD_PARTY_LIBRARIES.md`新增第8节，
+>   README说明debug样例/release隐藏及声明页。
+
 ## 1. 当前状态（一句话）
 
 已完成 Kotlin + MuPDF + 端上 OCR + 端上版面模型的 PDF 重排阅读器源码、APK、单元测试、离线样例验证
@@ -182,7 +208,7 @@
 ```text
 repdf/
 ├─ app/                          Android 应用（Compose UI、MuPDF 封装、ML Kit、ONNX Runtime）
-│  ├─ src/main/assets/samples/   两个内置示例 PDF
+│  ├─ src/debug/assets/samples/   仅 debug 的两个测试样例 PDF（release 不含）
 │  ├─ src/main/assets/models/    pp_doclayout_s.onnx（4.7MB）
 │  ├─ src/main/java/com/repdf/app/
 │  │  ├─ pdf/PdfPageSource.kt        MuPDF 文本提取/渲染/缓存

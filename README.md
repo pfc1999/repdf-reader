@@ -19,7 +19,7 @@ OCR 不负责重新打字，只负责给出字符/词的位置和读序；最终
 
 ## 现在能做什么
 
-- 首页打开系统 PDF（SAF），或直接打开内置示例：
+- 首页打开系统 PDF（SAF）。**仅 debug 构建**保留两个内置测试样例，release 不打包：
   - `低质扫描件.pdf`（实际资源为 `low_quality_scan.pdf`，已换成根目录 `低质扫描件2.pdf`）：2 页灰度书页扫描
   - `带表格公式.pdf`：19 页论文，文字被转曲（无文本层），含标题、公式、矢量图、表格图片
 - **混合渲染**
@@ -169,17 +169,20 @@ tools/validation/                     页面渲染 + Windows OCR + TSV 生成脚
 - PP-DocLayout-S 为 Apache-2.0；ONNX Runtime 为 MIT。模型文件随 APK 打包。
 - 运行时 115 个解析坐标、逐项许可证、native/模型检查、构建测试依赖和合规风险见
   [docs/THIRD_PARTY_LIBRARIES.md](docs/THIRD_PARTY_LIBRARIES.md)。
+- APK 首页提供“开源与第三方声明”：可离线查看 MuPDF AGPL-3.0、ONNX Runtime MIT、Apache-2.0 全文，
+  ML Kit AAR 自带的 198 项第三方声明，以及 115 个运行时依赖坐标清单；声明资产位于 `app/src/main/assets/licenses/`。
 - 所有 PDF 处理都在设备本地完成；原始文件先复制到应用私有 `cacheDir`，处理结果缓存到应用私有 `filesDir`，不上传。
 
 ## 示例与测试
 
-- 核心单元测试位于 `core/src/test/kotlin/com/repdf/core/`（45 个），覆盖：
+- 核心单元测试位于 `core/src/test/kotlin/com/repdf/core/`（50 个），覆盖：
   双栏读序、通栏标题、跨栏图打断；标题/段落/缩进/悬挂缩进；图注绑定与引用组；页眉页脚过滤；
   OCR 表格检测；块级公式检测；CJK/中英混排元素切分 token；跨页合并；token 换行/标点禁则/避头尾 push-out/居中；
   版面模型提示（标题/图注/表格/公式/式号/行内公式忽略/低置信度忽略）；预处理规则优先级/奇偶范围/百分比裁切/
   二值化阈值与8连通污点过滤；旋转配置优先级/±45°限制、水平投影倾斜估计（正立、顺时针/逆时针带符号修正）。
   另有 `app/src/test/.../GlyphAlignmentTest.kt` 2 个 JVM 字形对齐单测。
-- 运行示例：首页点击“低质扫描件”或“带表格公式”即可（文件从 `app/src/main/assets/samples/` 复制到缓存）。
+- 运行示例：仅 debug 构建首页点击“低质扫描件”或“带表格公式”即可（测试文件位于 `app/src/debug/assets/samples/`，复制到缓存）；
+  release 不包含 `assets/samples/**` 且首页用 `show_builtin_samples=false` 隐藏示例区，只保留用户选择文件入口。
   `带表格公式.pdf` 没有文本层但内容清晰的页面会全部走 OCR + 裁切 token 路径，适合观察混合渲染与
   公式/图表原子块；新扫描件用于观察去纸底/透印、低频 OCR 与裁切/二值化预处理。
 - 设备端测试 `PipelineSmokeTest` 会：

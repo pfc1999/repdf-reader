@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug keeps the two bundled examples for emulator/device smoke tests. -->
+    <bool name="show_builtin_samples">true</bool>
+</resources>

@@ -47,7 +47,7 @@
 | **高** | MuPDF `fitz:1.26.12` | 本地 POM 声明 GNU Affero General Public License；APK 实际打包 `libmupdf_java.so`（4 个 ABI）。项目文档长期记录为 AGPL-3.0 或 Artifex 商业许可双轨 | 闭源/商业分发前购买适用商业许可，或按 AGPL-3.0 履行完整义务（提供对应源码、许可证、安装/修改信息等）；不能只放一个“AGPL”标签。最终由法务确认。 |
 | **高** | Google ML Kit OCR | POM 声明 **ML Kit Terms of Service**，不是 Apache/MIT；APK 打包 MLKit OCR pipeline `.so` 和 `assets/mlkit-google-ocr-models/**`。AAR 内还带 `third_party_licenses.json`（核查到 198 个名称） | 遵守 ML Kit Terms/Google APIs Terms，保留 Google 及内嵌第三方 notices；不要将 ML Kit 模型当普通 Apache-2.0 资产单独再分发。 |
 | **中** | Google Play Services / ODML | 4 个传递构件 POM 声明 Android Software Development Kit License | 按 Android SDK 条款使用；关注其是否限制独立再分发 SDK 组件。 |
-| **中** | 当前 APK 通知交付 | `app/build.gradle.kts` 的 `packaging.resources.excludes` 显式排除 `/META-INF/{AL2.0,LGPL2.1}`；当前 debug APK 的 `META-INF` 主要只有 `*.version`/元数据，没有独立 THIRD-PARTY NOTICES 页面 | 正式分发前补充可获取的第三方许可证/notice 文件，核对排除规则；本轮只写核查文件，未改打包配置。 |
+| **已缓解（需保持）** | APK 通知交付 | 初查时 `packaging.resources.excludes` 排除 `/META-INF/{AL2.0,LGPL2.1}`，且 `META-INF` 只有 `*.version`/元数据。后续已新增应用内“开源与第三方声明”页面，并把许可证/清单放入 `assets/licenses/`（debug/release APK 均实际包含；见第8节） | 保留此页面和随包声明资产，升级依赖时同步更新；`META-INF` excludes 仍存在，不要删除应用内声明而只依赖被排除的文件。 |
 | **低** | Apache/MIT/EPL 测试库 | 均为宽松或测试期许可；JUnit 5 为 EPL-2.0，JUnit 4/Hamcrest 仅测试 | 保留版权/许可证文本，测试依赖不随 APK 分发。 |
 
 ### 2.3 APK 内实际观察到的 native 库
@@ -196,7 +196,7 @@ core/layout 的测试使用 JUnit Jupiter 5（EPL-2.0）。EPL 对测试库不�
 ## 7. 后续合规操作建议
 
 1. **首先确定 MuPDF 商业/AGPL 路线**：若应用闭源分发，采用 Artifex 商业许可并保存许可凭证；若走 AGPL，则准备完整对应源码、许可证文本、构建说明及 AGPL 要求的安装/修改信息。
-2. 保留 Google ML Kit Terms 与 AAR 自带 third_party_licenses.json 对应通知。第三方 notices 不会自动因为 APK 的 `META-INF` excludes 消失；应在发布流水线单独收集并在应用“关于/开源许可”或发行包 NOTICES 中提供。
+2. 保留 Google ML Kit Terms 与 AAR 自带第三方通知。现已将官方 `third_party_licenses.txt/json` 随 APK 放入 `assets/licenses/`，并在应用内“开源与第三方声明 → ML Kit 第三方声明（198项）”可离线逐项查看；升级 ML Kit 时需重新从新 AAR 提取并更新。
 3. 发布版本保留 AndroidX/Kotlin/ONNX Runtime 等 Apache/MIT 的 copyright、LICENSE、NOTICE（如上游提供）；不要仅依赖本清单链接代替许可证全文。
 4. 每次升级依赖重新运行 Gradle 解析、比较 POM/license 与 APK native/assets；不要只凭 artifact 名字判断许可证，例如 ML Kit 的 POM 不是 Apache。
 5. 不建议为了“清许可证”随意剔除 AndroidX 传递模块；若改依赖或启用 minify，重新跑完整测试、APK 资产清单和许可证核查。
@@ -349,3 +349,22 @@ $env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
 APK 检查可读取 `app/build/outputs/apk/debug/app-debug.apk` 的 zip 目录，查看 `lib/`、`assets/mlkit-google-ocr-models/`、
 `assets/models/pp_doclayout_s.onnx`、`META-INF/`；许可证来源优先查 `%USERPROFILE%\.gradle\caches\modules-2\files-2.1` 对应坐标的 POM
 以及 `offline-maven/com/artifex/mupdf/fitz/1.26.12/fitz-1.26.12.pom`。
+
+## 8. 2026-12-24 应用内声明交付状态
+
+- 首页新增“开源与第三方声明”入口；页面源码 `app/src/main/java/com/repdf/app/ui/LegalNoticesScreen.kt`。
+  页面显示实际安装包的版本号，列出 MuPDF、Google ML Kit、ONNX Runtime、PP-DocLayout-S、AndroidX/Compose/Kotlin/协程、
+  Google Play Services/ODML 的许可与用途，并可查看许可证全文、ML Kit 服务条款链接、上游链接与完整115项坐标清单。
+- 随 APK 的声明资产（`app/src/main/assets/licenses/`，debug/release 均包含）：
+  - `apache-2.0.txt`：Apache Software Foundation 官方 Apache-2.0 全文；
+  - `agpl-3.0.txt`：GNU 官方 AGPL-3.0 全文；
+  - `onnxruntime-MIT.txt`：Microsoft ONNX Runtime v1.20.0 的 MIT 文本；
+  - `runtime-components.txt`：由本说明附录A生成的115个运行坐标/版本/直接或传递/声明许可证清单（页面内可查）；
+  - `mlkit-third-party.txt`（2,382,265 bytes）与 `mlkit-third-party-index.json`：从随包 `text-recognition-chinese:16.0.1` AAR
+    原样提取的官方 `third_party_licenses.txt/json`，索引198项；应用内可离线查看名称列表及每项原文。
+    读取时按 UTF-8 字节偏移切片并解码，不依赖网络。
+- 实测 debug APK 含 `assets/licenses/**` 与测试样例，release APK 只含 `assets/licenses/**`、不含 `assets/samples/**`。
+  首页 release 资源 `show_builtin_samples=false` 隐藏“示例文档”两个卡片；debug 资源为 true 保留测试样例。
+  release APK 为离线构建产物 `app/build/outputs/apk/release/app-release-unsigned.apk`（未配置生产签名；发布前需正式签名）。
+  为打包该离线 release，`lint.checkReleaseBuilds=false`（lint-gradle 未缓存），正式发布流水线仍应联网单独跑 lint。
+- 声明页面是工程披露，不代替法务审查；尤其 MuPDF 若走商业发布路线仍须取得 Artifex 许可或完整履行 AGPL。
