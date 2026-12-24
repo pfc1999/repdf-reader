@@ -32,10 +32,16 @@ jobs:
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
       - name: Install Android platform and build tools
-        shell: bash
+        shell: pwsh
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          $sdkmanager = Get-Command sdkmanager -ErrorAction SilentlyContinue
+          if (-not $sdkmanager) {
+            throw 'sdkmanager is not on PATH after setup-android v4.'
+          }
+          & $sdkmanager.Source --install "platforms;android-35" "build-tools;35.0.0"
+          if ($LASTEXITCODE -ne 0) {
+            throw "sdkmanager failed with exit code $LASTEXITCODE."
+          }
 
       - name: Build, sign and verify release APK
         id: sign
