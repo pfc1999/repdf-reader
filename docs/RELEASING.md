@@ -73,7 +73,7 @@ GitHub App token）。
   在允许列表加入 `actions/checkout@*`、`actions/setup-java@*`、`actions/upload-artifact@*`、
   `android-actions/setup-android@*`。仓库中不需要 `pfc1999` 自定义 Action。
 - **Require actions to be pinned to a full-length commit SHA**：可以且推荐勾选。本仓库的 CI/Release 已将
-  上述 Action 固定到完整 commit SHA（注释标出 v4/v3）；以后升级 Action 必须换成新的 SHA。
+上述 Action 固定到完整 commit SHA（注释标出上游版本）；以后升级 Action 必须换成新的 SHA。
 - **Retention**：保持默认 **90 天**或改为 30 天均可；这只影响 Actions 日志/debug artifact，不影响 GitHub Release 附件。
 - **Fork pull request workflows**：只允许维护者提交时可不勾选；公开接受外部 PR 时，建议要求外部贡献者审批，
   不要给 fork 的普通 CI 授权 Secrets/写权限。发布标签工作流不会被 fork PR 触发。
