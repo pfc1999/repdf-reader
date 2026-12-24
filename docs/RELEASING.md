@@ -67,6 +67,21 @@ GitHub 仓库 → **Settings → Secrets and variables → Actions**。推荐创
 创建 Release（`release.yml` 本身声明 `contents: write`；若组织策略强制只读，需要调整仓库设置或改用有权限的
 GitHub App token）。
 
+### Actions 页面推荐设置（最小权限）
+
+- **Actions permissions**：选 `Allow pfc1999, and select non-pfc1999, actions...`，不要选 Allow all。
+  在允许列表加入 `actions/checkout@*`、`actions/setup-java@*`、`actions/upload-artifact@*`、
+  `android-actions/setup-android@*`。仓库中不需要 `pfc1999` 自定义 Action。
+- **Require actions to be pinned to a full-length commit SHA**：可以且推荐勾选。本仓库的 CI/Release 已将
+  上述 Action 固定到完整 commit SHA（注释标出 v4/v3）；以后升级 Action 必须换成新的 SHA。
+- **Retention**：保持默认 **90 天**或改为 30 天均可；这只影响 Actions 日志/debug artifact，不影响 GitHub Release 附件。
+- **Fork pull request workflows**：只允许维护者提交时可不勾选；公开接受外部 PR 时，建议要求外部贡献者审批，
+  不要给 fork 的普通 CI 授权 Secrets/写权限。发布标签工作流不会被 fork PR 触发。
+- **Workflow permissions**：选 **Read repository contents and packages permissions**（默认最小权限）。
+  `release.yml` 已在工作流级别声明 `contents: write` 以创建 Release；CI 仅需读权限，不需要把仓库默认权限改成全局读写。
+- **Allow GitHub Actions to create and approve pull requests**：**取消勾选**，当前工作流不创建/审批 PR。
+- **Access**：选 **Not accessible**。本项目没有需要被其他仓库复用的自定义 Action；源码公开本身不依赖此项。
+
 ## 4. 检查后推送标签
 
 本地标签 `v0.2.0` 已由准备流程创建为 annotated tag。最终提交和标签确认后执行：
