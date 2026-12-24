@@ -134,6 +134,30 @@ Gradle Plugin Portal。MuPDF AAR 优先从随工程的便携本地仓库 `offlin
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
+### 发布 APK 自动签名
+
+签名脚本为 `tools/sign-release.ps1`，默认读取本机
+`D:\keys\repdf\repdf-release.p12`、alias `repdf-release` 和当前 release 未签名 APK，输出到
+`dist/repdf-<versionName>-release.apk`（`dist/` 已 gitignore）。脚本先 `zipalign -p 4`，再调用
+`apksigner` 签名并验证 v2/v3 证书；会拒绝 debug 证书。密码默认不回显提示输入：
+
+```powershell
+# 只检查密钥文件、SDK 工具、输入输出路径，不修改文件、不询问密码
+.\tools\sign-release.ps1 -CheckOnly
+
+# 自动对齐、签名、验证当前 release 产物
+.\tools\sign-release.ps1
+
+# 先从源码离线重建 release（:app:assembleRelease），再签名
+.\tools\sign-release.ps1 -Build
+```
+
+如果生成密钥时使用了其他 alias，传 `-KeyAlias 名称`。也可把密码放进
+`REPDF_KEYSTORE_PASSWORD` 与可选的 `REPDF_KEY_PASSWORD` 环境变量供 CI 使用；PKCS12 的 key 密码通常
+与 keystore 密码相同，未设置 `REPDF_KEY_PASSWORD` 时脚本沿用前者。脚本通过子进程环境传密码，不出现在
+命令行参数中。脚本成功后会打印签名证书 SHA-256 和 APK SHA-256；发布包仍须由你保管好密钥并用生产证书
+签名，之后每次升级都必须继续使用同一把密钥。
+
 MuPDF 的 `com.artifex.mupdf:fitz:1.26.12` AAR/POM 已放在 `offline-maven/`（约 18 MB），请随工程一起
 打包；`settings.gradle.kts` 会自动识别它。若该目录缺失，才会回退到 `https://maven.ghostscript.com`。
 `.toolchain/` 是本机开发缓存（JDK/SDK/Gradle/模型验证文件，已被 gitignore），**不是运行或构建必需**，
