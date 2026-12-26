@@ -4,6 +4,21 @@
 源码目录：克隆得到的仓库根目录（以下用 `<repo>` 表示）
 当前版本：`0.2.1`（`versionCode = 4`）
 
+> **2026-12-26 最新本地状态（尚未推送/发布；当前 main 基于 v0.2.1 标签）**
+> - 已按用户要求放弃行级分页实验并重置到 `634bd12`（v0.2.1）；实验历史只保留在本地分支
+>   `backup/eink-experimental-20261226`，不在当前 main。当前 main 只含下面两个新提交，较 origin/main 为
+>   ahead 2 / behind 1（origin 多发布后的文档提交），推送前需整理到最新远端之上，不能移动已发布标签。
+> - `e668fc2 feat: add e-ink monochrome appearance without reader paging changes`：复用最初墨水屏纯UI部分，
+>   首页持久化开关，Home/Cache/Notices/Preprocess白底黑字去卡片底色/阴影，Material主题中性色；Reader只改
+>   背景前景为白/黑、加载转圈改静态文字，未改LazyColumn滚动、翻页、页码跳转/重新排版。未引入音量翻页。
+>   模拟器API35实测首页/缓存空态/预处理/阅读页白底黑字，开关重启持久化，无FATAL；JVM回归通过。
+> - `c7a79ca build: split APKs by ABI`：`app/build.gradle.kts`开启ABI splits，仅
+>   `arm64-v8a`/`armeabi-v7a`/`x86_64`，无universal、无32位x86。实测Debug包61.8/49.7/65.2MB，
+>   未签名Release包51.8/39.7/55.2MB（旧universal Debug168.3MB）；逐包确认只有一个ABI目录，x86_64 debug可安装启动。
+>   CI上传glob；release.yml改为构建/分别签名/合并SHA256SUMS/上传3 APK；sign-release.ps1默认arm64输出且
+>   增加ExpectedVersion检查，其它ABI显式InputApk/OutputApk。`-CheckOnly -ExpectedVersion 0.2.1`通过。
+>   未实际生产签名/推送/触发Actions；下个发布需升版本并使用新标签。runbook已同步ABI分包。
+
 > 环境记录（2026-12-22，以下为原开发机配置；公开环境请用环境变量或本机 SDK/JDK 路径）：
 > Android Studio Rabbit 2 2026.2.2 Patch 3；开发工具已整理到稳定路径：Android SDK
 > `%LOCALAPPDATA%\Android\Sdk`、JDK 17（示例路径 `D:\APP\Android\jdk-17`）；

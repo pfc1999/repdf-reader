@@ -23,8 +23,9 @@
 
 - **普通提交或 `git push origin main` 不会发布 Release**，只会触发 CI。
 - **只有推送 `v*` 标签才会触发正式发布**。例如 `v0.2.1` 触发 `0.2.1` 的 Release。
-- 标签必须与 APK 的 `versionName` 一致：工作流要求标签 `v<versionName>` 对应
-  `dist/repdf-<versionName>-release.apk`。不一致会在构建/签名后的校验中失败。
+- 标签必须与每个分包 APK 的 `versionName` 一致：工作流要求标签 `v<versionName>` 对应
+  `dist/repdf-<versionName>-arm64-v8a.apk`、`repdf-<versionName>-armeabi-v7a.apk` 和
+  `repdf-<versionName>-x86_64.apk`。不一致会在构建/签名后的校验中失败。
 - 已经公开发布的标签不要删除、移动或强制重推；升级问题用新版本号发布。
 - 不要执行无边界的 `git push --tags`，它可能发布所有本地旧标签。
 - 发布产物不提交进 Git。`dist/`、`build/`、`*.apk`、`*.aab`、`*.p12`、`*.jks` 等已在 `.gitignore`。
@@ -123,17 +124,27 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 
 # 只检查签名脚本路径和工具，不询问密码、不写 APK
 .\tools\sign-release.ps1 -CheckOnly
+
+# 本地按 ABI 构建后，默认签名 arm64 分包
+.\gradlew.bat :app:assembleRelease --offline --no-daemon --console=plain
+.\tools\sign-release.ps1
+# 输出 dist\repdf-<version>-arm64-v8a.apk
+
+# 其它 ABI 显式指定输入、输出；三个分包必须使用同一把生产密钥
+.\tools\sign-release.ps1 -InputApk app\build\outputs\apk\release\app-armeabi-v7a-release-unsigned.apk -OutputApk dist\repdf-<version>-armeabi-v7a.apk -ExpectedVersion <version>
+.\tools\sign-release.ps1 -InputApk app\build\outputs\apk\release\app-x86_64-release-unsigned.apk -OutputApk dist\repdf-<version>-x86_64.apk -ExpectedVersion <version>
 ```
 
 发布 release 前至少保证 CI/JVM 回归通过；当前 0.2.0 基线结果为 core **58/58**、app JVM **4/4**、
 API35 设备 **12/12**。签名脚本本地默认读取 `D:\keys\repdf\repdf-release.p12`，alias `repdf-release`；
 如果 alias 不同用 `-KeyAlias`。本地签名脚本的 `-Build` 使用 `--offline`，需要本机缓存完整。
 
-可选：不经过 GitHub 的本地签名（正式发布通常交给 Actions）：
+可选：不经过 GitHub 的本地签名（正式发布通常交给 Actions）。`-Build` 会先执行
+`:app:assembleRelease`，默认仍只签名 arm64 分包；其余分包用上面的显式命令：
 
 ```powershell
-.\tools\sign-release.ps1 -Build
-# 输出 dist\repdf-<version>-release.apk
+.\tools\sign-release.ps1 -Build -ExpectedVersion <version>
+# 输出 dist\repdf-<version>-arm64-v8a.apk
 ```
 
 ## 6. 提交、CI 与打标签
@@ -170,27 +181,28 @@ git push origin v0.2.1
 
 1. Checkout 标签源码；JDK 17 Temurin；安装 Android Platform 35/Build-Tools 35.0.0。
 2. 校验 Secrets 存在；把 `RELEASE_KEYSTORE_BASE64` 解码到 runner 临时目录。
-3. 以仓库变量 `REPDF_KEYSTORE_PASSWORD` / `REPDF_KEY_PASSWORD` 调用
-   `pwsh ./tools/sign-release.ps1 -Build -KeystorePath ... -KeyAlias ...`。
+3. 先执行 `./gradlew :app:assembleRelease --offline --no-daemon --console=plain`，然后对三个
+   `app-<abi>-release-unsigned.apk` 分包循环调用
+   `pwsh ./tools/sign-release.ps1 -InputApk ... -OutputApk ... -ExpectedVersion ... -KeystorePath ... -KeyAlias ...`。
 4. `sign-release.ps1` 在 Linux 使用 `gradlew`、`zipalign`、`apksigner`、`aapt2`（Windows 上对应 `.bat/.exe`）：
    - `:app:assembleRelease --offline`；
    - `zipalign -f -p 4`；
    - 密码通过 apksigner 的 `env:` 参数传入，不在命令行出现；
    - `apksigner verify --verbose --print-certs`，拒绝 `CN=Android Debug`。
-5. 验证 `dist/repdf-<versionName>-release.apk` 的文件名与 `v<versionName>` 标签一致。
-6. 生成 `dist/SHA256SUMS.txt`。
-7. 用 `GITHUB_TOKEN` 执行 `gh release create/upload`：附件为签名 APK、校验文件，GitHub 自动附加源码 zip/tar.gz；
+5. 验证三个 `dist/repdf-<versionName>-<abi>.apk` 分包各自的 `versionName` 与 `v<versionName>` 标签一致。
+6. 生成包含三个分包 SHA-256 的 `dist/SHA256SUMS.txt`。
+7. 用 `GITHUB_TOKEN` 执行 `gh release create/upload`：附件为三个 ABI 分包 APK、校验文件，GitHub 自动附加源码 zip/tar.gz；
    标签对应的 `docs/release-notes/v<versionName>.md` 作为 Release 正文。
 
 只有全部检查和签名步骤成功，才会出现 Release；失败不会发布半成品。
 
 ## 8. 发布后验收
 
-在 GitHub **Releases** 打开对应标签，确认有 4 项资产：签名 APK、`SHA256SUMS.txt`、Source code (zip)、Source code (tar.gz)。
+在 GitHub **Releases** 打开对应标签，确认有 6 项资产：三个 ABI 分包签名 APK、`SHA256SUMS.txt`、Source code (zip)、Source code (tar.gz)。
 下载 APK 与校验文件后（示例文件名）：
 
 ```powershell
-$apk = '.\repdf-0.2.1-release.apk'
+$apk = '.\repdf-0.2.1-arm64-v8a.apk'
 $sums = '.\SHA256SUMS.txt'
 
 # 核对 SHA-256；SHA256SUMS.txt 的格式是 "<64位小写hash>  <文件名>"
@@ -245,7 +257,7 @@ SHA-256 供下一次升级核对。签名后不要再运行 zipalign 或修改 A
 - [ ] JVM/设备回归通过，`git diff --check` 无错误，无密钥/构建产物暂存。
 - [ ] 推 `main` 后 CI 成功（同时预热 Release 的 Gradle cache）。
 - [ ] 在最终提交创建 annotated tag 并仅推该新标签。
-- [ ] Release 成功，APK + `SHA256SUMS.txt` + 两个源码包共 4 个资产。
+- [ ] Release 成功，三个 ABI 分包 APK + `SHA256SUMS.txt` + 两个源码包共 6 个资产。
 - [ ] 验签、certificate SHA-256、版本号、APK SHA-256 与 `SHA256SUMS.txt` 均核对并记录。
 - [ ] Release 备注、安装说明、已知限制和许可声明正确。
 - [ ] 发布标签永久保留；后续修复发新版本而不是移动已发布标签。
