@@ -25,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,7 +57,13 @@ fun HomeScreen(
     val background = if (eInk) Color.White else Color(0xFFF7F2E7)
     val ink = if (eInk) Color.Black else Color(0xFF2B2721)
     val muted = if (eInk) Color.Black else Color(0xFF6B5A45)
-    val showSamples = LocalContext.current.resources.getBoolean(R.bool.show_builtin_samples)
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "未知"
+    }
+    val showSamples = context.resources.getBoolean(R.bool.show_builtin_samples)
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -163,6 +170,12 @@ fun HomeScreen(
         } else {
             Spacer(Modifier.height(24.dp))
         }
+        Text(
+            "版本 $versionName",
+            fontSize = 12.sp,
+            color = muted.copy(alpha = 0.8f),
+        )
+        Spacer(Modifier.height(4.dp))
         Text(
             "端上处理 · 无需联网 · MuPDF + 设备端 OCR",
             fontSize = 12.sp,
