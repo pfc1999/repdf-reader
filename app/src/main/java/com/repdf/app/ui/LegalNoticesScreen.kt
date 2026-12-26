@@ -108,8 +108,9 @@ private fun NoticeScaffold(
     onBack: () -> Unit,
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    val background = if (LocalEInkMode.current) Color.White else noticePaper
     Scaffold(
-        containerColor = noticePaper,
+        containerColor = background,
         topBar = {
             TopAppBar(
                 title = {
@@ -117,7 +118,7 @@ private fun NoticeScaffold(
                 },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = noticePaper,
+                    containerColor = background,
                     titleContentColor = noticeInk,
                     navigationIconContentColor = noticeInk,
                 ),
@@ -264,11 +265,12 @@ private fun NoticeCard(
     description: String,
     actions: List<Pair<String, () -> Unit>>,
 ) {
+    val eInk = LocalEInkMode.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(15.dp),
-        colors = CardDefaults.cardColors(containerColor = noticeCard),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (eInk) Color.White else noticeCard),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Column(Modifier.padding(start = 14.dp, end = 8.dp, top = 13.dp, bottom = 6.dp)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = noticeInk)
@@ -322,7 +324,11 @@ private fun AssetNoticeScreen(
 private fun NoticeLoading(title: String, onBack: () -> Unit) {
     NoticeScaffold(title, onBack) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            if (LocalEInkMode.current) {
+                Text("正在读取…", color = Color.Black, fontSize = 13.sp)
+            } else {
+                CircularProgressIndicator()
+            }
         }
     }
 }
@@ -379,7 +385,11 @@ private fun MlKitIndexScreen(onBack: () -> Unit, onSelect: (MlKitNotice) -> Unit
     NoticeScaffold(title = "ML Kit 第三方声明", onBack = onBack) { padding ->
         when (val list = notices) {
             null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                if (LocalEInkMode.current) {
+                    Text("正在读取…", color = Color.Black, fontSize = 13.sp)
+                } else {
+                    CircularProgressIndicator()
+                }
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),

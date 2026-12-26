@@ -50,34 +50,38 @@ fun CacheListScreen(
     onClear: (CachedDocumentSummary) -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val eInk = LocalEInkMode.current
+    val background = if (eInk) Color.White else Color(0xFFF7F2E7)
+    val ink = if (eInk) Color.Black else Color(0xFF2B2721)
+    val muted = if (eInk) Color.Black else Color(0xFF6B5A45)
     Scaffold(
-        containerColor = Color(0xFFF7F2E7),
+        containerColor = background,
         topBar = {
             TopAppBar(
                 title = { Text("处理缓存", fontSize = 19.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFFF7F2E7),
-                    titleContentColor = Color(0xFF2B2721),
-                    navigationIconContentColor = Color(0xFF2B2721),
+                    containerColor = background,
+                    titleContentColor = ink,
+                    navigationIconContentColor = ink,
                 ),
             )
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(Color(0xFFF7F2E7))) {
+        Box(Modifier.padding(padding).fillMaxSize().background(background)) {
             if (entries.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("还没有处理缓存", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B2721))
+                    Text("还没有处理缓存", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "从首页打开 PDF 或示例，处理完成后会自动缓存在本机。\n下次可以在缓存列表中直接打开，无需重新识别。",
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
-                        color = Color(0xFF6B5A45),
+                        color = muted,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -92,7 +96,7 @@ fun CacheListScreen(
                             "处理结果按块保存在设备本地。完整缓存直接打开不重新识别；处理中断的缓存可先读已就绪页并自动续读剩余页。重新处理只影响当前文件。",
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
-                            color = Color(0xFF6B5A45),
+                            color = muted,
                             modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
                         )
                     }
@@ -123,11 +127,15 @@ private fun CacheEntryCard(
     onClear: () -> Unit,
 ) {
     val date = rememberFormatter().format(Date(entry.processedAt))
+    val eInk = LocalEInkMode.current
+    val ink = if (eInk) Color.Black else Color(0xFF2B2721)
+    val muted = if (eInk) Color.Black else Color(0xFF6B5A45)
+    val secondary = if (eInk) Color(0xFF333333) else Color(0xFF8A7C68)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (eInk) Color.White else Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -135,7 +143,7 @@ private fun CacheEntryCard(
                     entry.title,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF2B2721),
+                    color = ink,
                     modifier = Modifier.weight(1f),
                 )
                 val badge = when {
@@ -147,20 +155,20 @@ private fun CacheEntryCard(
                 Text(
                     badge,
                     fontSize = 11.sp,
-                    color = Color(0xFF6B4E2E),
+                    color = if (eInk) Color.Black else Color(0xFF6B4E2E),
                     modifier = Modifier.padding(start = 8.dp, top = 2.dp),
                 )
             }
             Text(
                 "${entry.pageCount} 页 · $date · ${mb(entry.sourceBytes)}",
                 fontSize = 12.sp,
-                color = Color(0xFF6B5A45),
+                color = muted,
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
                 "处理：${entry.processingLabel} · 缓存 ${mb(entry.cacheBytes)}",
                 fontSize = 11.sp,
-                color = Color(0xFF8A7C68),
+                color = secondary,
                 modifier = Modifier.padding(top = 3.dp),
             )
             if (entry.status == CacheGenerationStatus.PROCESSING) {
@@ -168,7 +176,7 @@ private fun CacheEntryCard(
                     "已落盘前 ${entry.readyPages} 页。打开后会先显示这些页面，再从第 ${entry.readyPages + 1} 页继续解析。",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
-                    color = Color(0xFF8A7C68),
+                    color = secondary,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             } else if (entry.pendingReprocess) {
@@ -176,7 +184,7 @@ private fun CacheEntryCard(
                     "旧缓存仍可直接打开；新的重新处理已保存 ${entry.pendingReadyPages} / ${entry.pendingTotalPages} 页，点“继续处理”从断点继续。",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
-                    color = Color(0xFF8A7C68),
+                    color = secondary,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }

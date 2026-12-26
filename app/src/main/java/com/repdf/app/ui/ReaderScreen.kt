@@ -167,8 +167,9 @@ private fun ReaderScreen(
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showPreprocess by remember { mutableStateOf(false) }
-    val background = Color(state.settings.theme.backgroundArgb)
-    val foreground = Color(state.settings.theme.textArgb)
+    val eInk = LocalEInkMode.current
+    val background = if (eInk) Color.White else Color(state.settings.theme.backgroundArgb)
+    val foreground = if (eInk) Color.Black else Color(state.settings.theme.textArgb)
     val inDebug = state.debugPage != null
 
     val setupMode = state.awaitingPreprocess
@@ -308,6 +309,7 @@ private fun TopAction(text: String, color: Color, onClick: () -> Unit) {
 
 @Composable
 private fun LoadingView(state: ReaderUiState) {
+    val eInk = LocalEInkMode.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -315,7 +317,11 @@ private fun LoadingView(state: ReaderUiState) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CircularProgressIndicator()
+        if (eInk) {
+            Text("正在载入…", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Color.Black)
+        } else {
+            CircularProgressIndicator()
+        }
         Spacer(Modifier.height(20.dp))
         Text("正在分析文档…", fontSize = 17.sp, fontWeight = FontWeight.Medium)
         if (state.totalPages > 0) {
@@ -369,8 +375,9 @@ private fun ReflowReader(
     cropLoader: CropLoader,
 ) {
     val settings = state.settings
-    val background = Color(settings.theme.backgroundArgb)
-    val foreground = Color(settings.theme.textArgb)
+    val eInk = LocalEInkMode.current
+    val background = if (eInk) Color.White else Color(settings.theme.backgroundArgb)
+    val foreground = if (eInk) Color.Black else Color(settings.theme.textArgb)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var showJump by remember { mutableStateOf(false) }

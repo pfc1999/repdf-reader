@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +42,8 @@ fun HomeScreen(
     busy: Boolean,
     error: String?,
     cachedCount: Int,
+    eInkEnabled: Boolean,
+    onEInkEnabledChange: (Boolean) -> Unit,
     onOpenCacheList: () -> Unit,
     onOpenNotices: () -> Unit,
     onOpenUri: (Uri) -> Unit,
@@ -49,9 +52,10 @@ fun HomeScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onOpenUri(uri)
     }
-    val background = Color(0xFFF7F2E7)
-    val ink = Color(0xFF2B2721)
-    val muted = Color(0xFF6B5A45)
+    val eInk = LocalEInkMode.current
+    val background = if (eInk) Color.White else Color(0xFFF7F2E7)
+    val ink = if (eInk) Color.Black else Color(0xFF2B2721)
+    val muted = if (eInk) Color.Black else Color(0xFF6B5A45)
     val showSamples = LocalContext.current.resources.getBoolean(R.bool.show_builtin_samples)
     val uriHandler = LocalUriHandler.current
 
@@ -63,7 +67,12 @@ fun HomeScreen(
             .padding(horizontal = 24.dp),
     ) {
         Spacer(Modifier.height(48.dp))
-        Text("Repdf", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Color(0xFF3B2A18))
+        Text(
+            "Repdf",
+            fontSize = 40.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (eInk) Color.Black else Color(0xFF3B2A18),
+        )
         Text("把 PDF 重排成电子书", fontSize = 18.sp, color = muted, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(16.dp))
         Text(
@@ -113,6 +122,26 @@ fun HomeScreen(
         ) {
             Text("开源与第三方声明", fontSize = 15.sp)
         }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("墨水屏模式", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ink)
+                Text(
+                    "纯白无底色 · 黑色文字 · 去除界面动画",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = muted,
+                )
+            }
+            Switch(
+                checked = eInkEnabled,
+                onCheckedChange = onEInkEnabledChange,
+            )
+        }
         if (showSamples) {
             Spacer(Modifier.height(30.dp))
             Text("示例文档", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink)
@@ -145,7 +174,7 @@ fun HomeScreen(
                 fontSize = 12.sp,
             )
         }
-        if (busy) {
+        if (busy && !eInk) {
             Spacer(Modifier.height(16.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
@@ -160,11 +189,14 @@ private fun SampleCard(
     busy: Boolean,
     onClick: () -> Unit,
 ) {
+    val eInk = LocalEInkMode.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (eInk) Color.White else Color(0xFFFDF9F1),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Row(
             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
@@ -172,12 +204,17 @@ private fun SampleCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B2721))
+                Text(
+                    title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (eInk) Color.Black else Color(0xFF2B2721),
+                )
                 Text(
                     description,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
-                    color = Color(0xFF6B5A45),
+                    color = if (eInk) Color.Black else Color(0xFF6B5A45),
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }

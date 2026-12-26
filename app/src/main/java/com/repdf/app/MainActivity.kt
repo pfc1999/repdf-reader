@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.repdf.app.cache.CachedDocumentSummary
 import com.repdf.app.cache.DocumentCache
 import com.repdf.app.ui.CacheListScreen
+import com.repdf.app.ui.EInkPreferences
+import com.repdf.app.ui.LocalEInkMode
 import com.repdf.app.ui.HomeScreen
 import com.repdf.app.ui.LegalNoticesScreen
 import com.repdf.app.ui.ReaderRoute
@@ -28,9 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            RepdfTheme {
-                RepdfApp()
-            }
+            RepdfApp()
         }
     }
 }
@@ -60,6 +61,7 @@ fun RepdfApp() {
     var cacheBusyId by remember { mutableStateOf<String?>(null) }
     var cacheRefresh by remember { mutableStateOf(0) }
     var sessionSerial by remember { mutableStateOf(0L) }
+    var eInkEnabled by remember { mutableStateOf(EInkPreferences.isEnabled(context)) }
 
     LaunchedEffect(screen, cacheRefresh) {
         if (screen !is AppScreen.Reader) {
@@ -82,11 +84,18 @@ fun RepdfApp() {
         )
     }
 
-    when (val current = screen) {
+    CompositionLocalProvider(LocalEInkMode provides eInkEnabled) {
+        RepdfTheme(eInkMode = eInkEnabled) {
+            when (val current = screen) {
         AppScreen.Home -> HomeScreen(
             busy = busy,
             error = homeError,
             cachedCount = cachedEntries.size,
+            eInkEnabled = eInkEnabled,
+            onEInkEnabledChange = { enabled ->
+                eInkEnabled = enabled
+                EInkPreferences.setEnabled(context, enabled)
+            },
             onOpenCacheList = { screen = AppScreen.CacheList },
             onOpenNotices = { screen = AppScreen.Notices },
             onOpenUri = { uri ->
@@ -193,5 +202,7 @@ fun RepdfApp() {
                 cacheRefresh++
             },
         )
+            }
+        }
     }
 }

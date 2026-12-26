@@ -89,6 +89,9 @@ fun PreprocessScreen(
     applyLabel: String = "应用并重新解析",
 ) {
     val total = pageCount.coerceAtLeast(1)
+    val eInk = LocalEInkMode.current
+    val paper = if (eInk) Color.White else Color(0xFFF7F2E7)
+    val card = if (eInk) Color.White else Color(0xFFFDF9F1)
     var draft by remember { mutableStateOf(initialSettings) }
     var nextRuleId by remember {
         mutableStateOf((initialSettings.rules.maxOfOrNull { it.id } ?: 0L) + 1L)
@@ -119,22 +122,22 @@ fun PreprocessScreen(
     val selectedRuleIndex = selectedPlan?.ruleId?.let { id -> draft.rules.indexOfFirst { it.id == id } } ?: -1
 
     Scaffold(
-        containerColor = Color(0xFFF7F2E7),
+        containerColor = paper,
         topBar = {
             TopAppBar(
                 title = { Text("页面预处理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { TextButton(onClick = onCancel) { Text("取消") } },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFFF7F2E7),
-                    titleContentColor = Color(0xFF2B2721),
-                    navigationIconContentColor = Color(0xFF2B2721),
+                    containerColor = paper,
+                    titleContentColor = if (eInk) Color.Black else Color(0xFF2B2721),
+                    navigationIconContentColor = if (eInk) Color.Black else Color(0xFF2B2721),
                 ),
             )
         },
         bottomBar = {
             Surface(
-                color = Color(0xFFFDF9F1),
-                tonalElevation = 3.dp,
+                color = card,
+                tonalElevation = if (eInk) 0.dp else 3.dp,
                 modifier = Modifier.navigationBarsPadding(),
             ) {
                 Row(
@@ -150,7 +153,7 @@ fun PreprocessScreen(
         },
     ) { padding ->
         Column(
-            modifier = Modifier.padding(padding).fillMaxSize().background(Color(0xFFF7F2E7)),
+            modifier = Modifier.padding(padding).fillMaxSize().background(paper),
         ) {
             PreviewPanel(
                 image = previewState.second,
@@ -255,9 +258,11 @@ private fun PreviewPanel(
     onPageChange: (Int) -> Unit,
     onRequestJump: () -> Unit,
 ) {
-    val dark = Color(0xFF202020)
+    val eInk = LocalEInkMode.current
+    val surface = if (eInk) Color.White else Color(0xFF202020)
+    val onSurface = if (eInk) Color.Black else Color.White
     Column(
-        modifier = Modifier.fillMaxWidth().background(dark).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().background(surface).padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -268,37 +273,41 @@ private fun PreviewPanel(
                 onClick = { onPageChange(page - 1) },
                 enabled = page > 1,
                 colors = ButtonDefaults.textButtonColors(
-                    contentColor = Color.White,
+                    contentColor = onSurface,
                     disabledContentColor = Color(0xFF666666),
                 ),
             ) { Text("上一页", fontSize = 12.sp) }
-            Text("第 $page / $total 页", color = Color.White, fontSize = 13.sp)
+            Text("第 $page / $total 页", color = onSurface, fontSize = 13.sp)
             TextButton(
                 onClick = { onPageChange(page + 1) },
                 enabled = page < total,
                 colors = ButtonDefaults.textButtonColors(
-                    contentColor = Color.White,
+                    contentColor = onSurface,
                     disabledContentColor = Color(0xFF666666),
                 ),
             ) { Text("下一页", fontSize = 12.sp) }
             TextButton(
                 onClick = onRequestJump,
                 contentPadding = PaddingValues(horizontal = 6.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                colors = ButtonDefaults.textButtonColors(contentColor = onSurface),
             ) { Text("跳转", fontSize = 12.sp) }
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(230.dp)
-                .background(Color(0xFF2B2B2B)),
+                .background(if (eInk) Color.White else Color(0xFF2B2B2B)),
             contentAlignment = Alignment.Center,
         ) {
             when {
-                !ready -> CircularProgressIndicator(color = Color.White, modifier = Modifier.width(28.dp).height(28.dp))
+                !ready -> if (eInk) {
+                    Text("正在生成预览…", color = Color.Black, fontSize = 13.sp)
+                } else {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.width(28.dp).height(28.dp))
+                }
                 removed -> Text(
                     "此页命中移除规则\n不会进入 OCR、版面分析、缓存或阅读结果",
-                    color = Color(0xFFE0B080),
+                    color = if (eInk) Color.Black else Color(0xFFE0B080),
                     fontSize = 14.sp,
                     lineHeight = 22.sp,
                     textAlign = TextAlign.Center,
@@ -309,7 +318,7 @@ private fun PreviewPanel(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
                 )
-                else -> Text("无法生成预览", color = Color(0xFFBDBDBD), fontSize = 13.sp)
+                else -> Text("无法生成预览", color = if (eInk) Color.Black else Color(0xFFBDBDBD), fontSize = 13.sp)
             }
         }
         val parts = ArrayList<String>()
@@ -337,7 +346,7 @@ private fun PreviewPanel(
         }
         Text(
             summary,
-            color = Color(0xFFBDBDBD),
+            color = if (eInk) Color.Black else Color(0xFFBDBDBD),
             fontSize = 11.sp,
             modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
             textAlign = TextAlign.Center,
@@ -353,11 +362,12 @@ private fun RuleCard(
     onChange: (PageRangeRule) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val eInk = LocalEInkMode.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (eInk) Color.White else Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -567,6 +577,7 @@ private fun PageStepper(
 
 @Composable
 private fun PageNumberField(value: Int, totalPages: Int, onValueChange: (Int) -> Unit) {
+    val eInk = LocalEInkMode.current
     var text by remember(value, totalPages) { mutableStateOf(value.toString()) }
     var focused by remember { mutableStateOf(false) }
     val parsed = text.toIntOrNull()
@@ -599,10 +610,11 @@ private fun PageNumberField(value: Int, totalPages: Int, onValueChange: (Int) ->
         decorationBox = { innerTextField ->
             Box(
                 modifier = Modifier
-                    .background(Color(0xFFF3E9D8), shape)
+                    .background(if (eInk) Color.White else Color(0xFFF3E9D8), shape)
                     .border(
                         1.dp,
-                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error else Color(0xFFB8A98F),
+                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error
+                        else if (eInk) Color.Black else Color(0xFFB8A98F),
                         shape,
                     )
                     .padding(vertical = 6.dp),
@@ -630,6 +642,7 @@ private fun MarginSlider(label: String, value: Int, onChange: (Int) -> Unit) {
 
 @Composable
 private fun PercentField(value: Int, onValueChange: (Int) -> Unit) {
+    val eInk = LocalEInkMode.current
     var text by remember(value) { mutableStateOf(value.toString()) }
     var focused by remember { mutableStateOf(false) }
     val parsed = text.toIntOrNull()
@@ -662,10 +675,11 @@ private fun PercentField(value: Int, onValueChange: (Int) -> Unit) {
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier
-                    .background(Color(0xFFF3E9D8), shape)
+                    .background(if (eInk) Color.White else Color(0xFFF3E9D8), shape)
                     .border(
                         1.dp,
-                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error else Color(0xFFB8A98F),
+                        if (text.isNotEmpty() && !valid) MaterialTheme.colorScheme.error
+                        else if (eInk) Color.Black else Color(0xFFB8A98F),
                         shape,
                     )
                     .padding(vertical = 6.dp, horizontal = 3.dp),
@@ -684,11 +698,12 @@ private fun StandardPdfModeCard(
     mode: StandardPdfMode,
     onChange: (StandardPdfMode) -> Unit,
 ) {
+    val eInk = LocalEInkMode.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (eInk) Color.White else Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("标准 PDF（带文本层）处理来源", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -733,11 +748,12 @@ private fun BinarizationCard(
     config: BinarizationConfig,
     onChange: (BinarizationConfig) -> Unit,
 ) {
+    val eInk = LocalEInkMode.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF9F1)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (eInk) Color.White else Color(0xFFFDF9F1)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (eInk) 0.dp else 1.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
