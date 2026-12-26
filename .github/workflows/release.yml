@@ -69,8 +69,29 @@ jobs:
             } else {
               $env:RELEASE_KEY_ALIAS
             }
-            & ./tools/sign-release.ps1 -Build -KeystorePath $keyPath -KeyAlias $alias
-            if ($LASTEXITCODE -ne 0) { throw "Signing script failed with exit code $LASTEXITCODE." }
+            $tag = $env:GITHUB_REF_NAME
+            if ([string]::IsNullOrWhiteSpace($tag) -or -not $tag.StartsWith('v')) {
+              throw "Release workflow requires a v* tag, got '$tag'."
+            }
+            $expectedVersion = $tag.TrimStart('v')
+            & ./gradlew :app:assembleRelease --offline --no-daemon --console=plain
+            if ($LASTEXITCODE -ne 0) { throw "Gradle assembleRelease failed (exit $LASTEXITCODE)." }
+            $splitDir = Join-Path (Get-Location) 'app/build/outputs/apk/release'
+            $splitApks = @(Get-ChildItem -LiteralPath $splitDir -Filter 'app-*-release-unsigned.apk' |
+              Where-Object { $_.Name -match '^app-(arm64-v8a|armeabi-v7a|x86_64)-release-unsigned\.apk$' })
+            if ($splitApks.Count -ne 3) {
+              throw "Expected three ABI split APKs under $splitDir, found $($splitApks.Count)."
+            }
+            foreach ($split in $splitApks) {
+              if ($split.Name -notmatch '^app-(.+)-release-unsigned\.apk$') {
+                throw "Unexpected split APK name: $($split.Name)"
+              }
+              $abi = $Matches[1]
+              $output = Join-Path (Get-Location) "dist/repdf-$expectedVersion-$abi.apk"
+              & ./tools/sign-release.ps1 -InputApk $split.FullName -OutputApk $output `
+                -ExpectedVersion $expectedVersion -KeystorePath $keyPath -KeyAlias $alias
+              if ($LASTEXITCODE -ne 0) { throw "Signing $abi failed with exit code $LASTEXITCODE." }
+            }
           } finally {
             Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
             Remove-Item Env:\RELEASE_KEYSTORE_BASE64 -ErrorAction SilentlyContinue
@@ -80,24 +101,25 @@ jobs:
 
           $tag = $env:GITHUB_REF_NAME
           $expectedVersion = $tag.TrimStart('v')
-          $apk = Get-ChildItem -LiteralPath .\dist -Filter 'repdf-*-release.apk' |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-          if (-not $apk) { throw "No signed release APK found under dist." }
-          if ($apk.Name -ne "repdf-$expectedVersion-release.apk") {
-            throw "Tag $tag does not match signed artifact $($apk.Name). Bump versionName before tagging."
+          $apks = @(Get-ChildItem -LiteralPath .\dist -Filter "repdf-$expectedVersion-*.apk" | Sort-Object Name)
+          $expectedAbis = @('arm64-v8a', 'armeabi-v7a', 'x86_64')
+          foreach ($abi in $expectedAbis) {
+            if (-not ($apks | Where-Object { $_.Name -eq "repdf-$expectedVersion-$abi.apk" })) {
+              throw "Tag $tag is missing signed ABI artifact $abi. Bump versionName before tagging."
+            }
           }
-          $hash = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $checksum = Join-Path $apk.DirectoryName 'SHA256SUMS.txt'
-          "$hash  $($apk.Name)" | Set-Content -LiteralPath $checksum -Encoding ascii
-          "apk=$($apk.FullName)" >> $env:GITHUB_OUTPUT
+          $sums = @($apks | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          })
+          $checksum = Join-Path (Get-Location) 'dist/SHA256SUMS.txt'
+          $sums | Set-Content -LiteralPath $checksum -Encoding ascii
           "checksum=$checksum" >> $env:GITHUB_OUTPUT
 
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_PATH: ${{ steps.sign.outputs.apk }}
           CHECKSUM_PATH: ${{ steps.sign.outputs.checksum }}
         run: |
           $tag = $env:GITHUB_REF_NAME
@@ -106,13 +128,17 @@ jobs:
           }
           $title = "Repdf $($tag.TrimStart('v'))"
           $notes = Join-Path (Join-Path 'docs' 'release-notes') "$tag.md"
+          $assets = @(Get-ChildItem -LiteralPath .\dist -Filter "repdf-*-*.apk" |
+            Where-Object { $_.Name -like "repdf-$($tag.TrimStart('v'))-*.apk" })
+          $assets += Get-Item -LiteralPath $env:CHECKSUM_PATH
+          if ($assets.Count -ne 4) { throw "Expected three ABI APKs and SHA256SUMS.txt, found $($assets.Count) assets." }
           gh release view $tag --json id *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists; updating assets."
-            gh release upload $tag $env:APK_PATH $env:CHECKSUM_PATH --clobber
+            & gh release upload $tag @assets --clobber
           } elseif (Test-Path -LiteralPath $notes -PathType Leaf) {
-            gh release create $tag $env:APK_PATH $env:CHECKSUM_PATH --verify-tag --title $title --notes-file $notes
+            & gh release create $tag @assets --verify-tag --title $title --notes-file $notes
           } else {
-            gh release create $tag $env:APK_PATH $env:CHECKSUM_PATH --verify-tag --title $title --generate-notes
+            & gh release create $tag @assets --verify-tag --title $title --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release command failed with exit code $LASTEXITCODE." }

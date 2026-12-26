@@ -6,7 +6,8 @@ Align, sign and verify the Repdf release APK with the local release keystore.
 Defaults match this workstation and Repdf 0.2.0. The keystore password is read
 from REPDF_KEYSTORE_PASSWORD or prompted without echo. If
 REPDF_KEY_PASSWORD is not set, the keystore password is used for the key too.
-The signed APK is written to dist\repdf-<versionName>-release.apk.
+The signed arm64 APK is written to dist\repdf-<versionName>-arm64-v8a.apk.
+Pass -InputApk and -OutputApk to sign another ABI split.
 
 .EXAMPLE
 .\tools\sign-release.ps1
@@ -24,6 +25,7 @@ param(
     [string]$KeyAlias = 'repdf-release',
     [string]$InputApk = '',
     [string]$OutputApk = '',
+    [string]$ExpectedVersion = '',
     [string]$BuildToolsDir = '',
     [switch]$Build,
     [switch]$CheckOnly
@@ -103,24 +105,27 @@ if ($Build) {
 }
 
 if (-not $InputApk) {
-    $InputApk = Join-Path $repoRoot 'app/build/outputs/apk/release/app-release-unsigned.apk'
+    $InputApk = Join-Path $repoRoot 'app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk'
 }
 if (-not (Test-Path -LiteralPath $InputApk -PathType Leaf)) {
     throw "Unsigned release APK not found: $InputApk. Run gradlew :app:assembleRelease or pass -Build."
 }
 $InputApk = (Resolve-Path -LiteralPath $InputApk).Path
 
+$badging = & $aapt2 dump badging $InputApk 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw "aapt2 could not read the input APK (exit $LASTEXITCODE)."
+}
+$packageLine = $badging | Where-Object { $_ -match '^package:' } | Select-Object -First 1
+if (-not $packageLine -or $packageLine -notmatch "versionName='([^']+)'") {
+    throw 'Could not read versionName from the input APK.'
+}
+$versionName = $Matches[1]
+if ($ExpectedVersion -and $versionName -ne $ExpectedVersion) {
+    throw "APK versionName $versionName does not match expected release $ExpectedVersion."
+}
 if (-not $OutputApk) {
-    $badging = & $aapt2 dump badging $InputApk 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "aapt2 could not read the input APK (exit $LASTEXITCODE)."
-    }
-    $packageLine = $badging | Where-Object { $_ -match '^package:' } | Select-Object -First 1
-    if (-not $packageLine -or $packageLine -notmatch "versionName='([^']+)'") {
-        throw 'Could not read versionName from the input APK.'
-    }
-    $versionName = $Matches[1]
-    $OutputApk = Join-Path $repoRoot "dist/repdf-$versionName-release.apk"
+    $OutputApk = Join-Path $repoRoot "dist/repdf-$versionName-arm64-v8a.apk"
 }
 $outputDir = Split-Path -Parent ([IO.Path]::GetFullPath($OutputApk))
 if ($outputDir -and -not (Test-Path -LiteralPath $outputDir -PathType Container)) {

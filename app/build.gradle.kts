@@ -24,6 +24,18 @@ android {
         }
     }
 
+    // Ship one APK per real CPU ABI instead of duplicating every native
+    // dependency four times in a universal APK. x86_64 is kept for the
+    // emulator; the 32-bit x86 emulator ABI is no longer produced.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

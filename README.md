@@ -140,7 +140,7 @@ Gradle Plugin Portal。MuPDF AAR 优先从随工程的便携本地仓库 `offlin
 
 # 3) 构建 Debug APK
 ./gradlew :app:assembleDebug
-# 产物：app/build/outputs/apk/debug/app-debug.apk
+# 产物按 ABI 分包：app/build/outputs/apk/debug/app-{arm64-v8a,armeabi-v7a,x86_64}-debug.apk
 
 # 4) 设备端冒烟测试（需连接真机或可启动的模拟器）
 ./gradlew :app:connectedDebugAndroidTest
@@ -149,8 +149,10 @@ Gradle Plugin Portal。MuPDF AAR 优先从随工程的便携本地仓库 `offlin
 ### 发布 APK 自动签名
 
 签名脚本为 `tools/sign-release.ps1`，默认读取本机
-`D:\keys\repdf\repdf-release.p12`、alias `repdf-release` 和当前 release 未签名 APK，输出到
-`dist/repdf-<versionName>-release.apk`（`dist/` 已 gitignore）。脚本先 `zipalign -p 4`，再调用
+`D:\keys\repdf\repdf-release.p12`、alias `repdf-release` 和当前 release 的 arm64 未签名 APK，输出到
+`dist/repdf-<versionName>-arm64-v8a.apk`（`dist/` 已 gitignore）。其他 ABI 用 `-InputApk` / `-OutputApk`
+明确指定；Release 工作流会依次签名 arm64-v8a、armeabi-v7a、x86_64 三个分包并合并生成
+`dist/SHA256SUMS.txt`。脚本先 `zipalign -p 4`，再调用
 `apksigner` 签名并验证 v2/v3 证书；会拒绝 debug 证书。密码默认不回显提示输入：
 
 ```powershell
