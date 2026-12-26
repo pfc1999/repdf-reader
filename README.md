@@ -9,8 +9,9 @@ OCR 不负责重新打字，只负责给出字符/词的位置和读序；最终
 
 ## 版本与下载
 
-当前版本 **0.2.1**（`versionCode = 4`），支持 Android 8.0/API 26 及以上，内置四套 ABI 的 MuPDF、ONNX Runtime
-与 ML Kit OCR 运行库。正式安装包由 `.github/workflows/release.yml` 在推送 `v*` 标签时从对应源码构建，
+当前版本 **0.2.2**（`versionCode = 5`），支持 Android 8.0/API 26 及以上。release 按 ABI 分包为
+`arm64-v8a`、`armeabi-v7a`、`x86_64`，每个安装包只包含对应架构的 MuPDF、ONNX Runtime 与 ML Kit OCR 运行库。
+正式安装包由 `.github/workflows/release.yml` 在推送 `v*` 标签时从对应源码构建，
 使用仓库 Secrets 中的生产密钥签名并发布到 GitHub Releases；同时保留 SHA-256 校验文件。发布与签名配置步骤见
 [docs/RELEASING.md](docs/RELEASING.md) 和 [tools/sign-release.ps1](tools/sign-release.ps1)。
 
